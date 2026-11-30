@@ -463,6 +463,9 @@ export default function MainPage() {
           value={search}
           onChange={(e) => {
             setSearch(e.target.value)
+            // 双击批次进来的整批里再搜：照样全表搜，批次筛选回到「全部批次」（Zane 2026-11-30）；
+            // 自己在下拉里选的批次不动，搜索只在这一批里
+            if (inBatchJump) setBatchFilter('')
             setBatchJump(null)
           }}
           placeholder="搜索 P/N / 描述 / 批次 / 单号…"

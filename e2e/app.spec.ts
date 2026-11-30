@@ -727,6 +727,26 @@ test('搜索后双击批次显示整批、返回搜索；格子里的字可选�
   await expect(page.locator('tr[data-marked]')).toHaveCount(0)
   await expect(page.getByText('显示 278 行')).toBeVisible()
 
+  // 双击进整批后直接输入新的搜索：照样全表搜，批次自动回到「全部批次」（不用先手动切回）
+  await page.getByTestId('search-input').fill(SHARED_PN)
+  await page.locator('[data-cell="276:1"]').dblclick()
+  await expect(page.getByTestId('batch-filter')).toHaveValue(BATCH_LAST)
+  await page.getByTestId('search-input').fill('2000005')
+  await expect(page.getByTestId('batch-filter')).toHaveValue('')
+  await expect(page.getByTestId('batch-jump')).toHaveCount(0)
+  await expect(page.getByTestId('master-row')).toHaveCount(1)
+  await expect(page.locator('[data-cell="5:3"]')).toHaveText('2000005-000') // 最早那一批里的，不在刚才的整批里
+  // 自己在下拉里选的批次照旧：搜索只在这一批里
+  await page.getByTestId('batch-filter').selectOption(BATCH_LAST)
+  await expect(page.getByTestId('search-input')).toHaveValue('2000005')
+  await expect(page.getByTestId('master-row')).toHaveCount(0)
+  await page.getByTestId('search-input').fill('3000641')
+  await expect(page.getByTestId('batch-filter')).toHaveValue(BATCH_LAST)
+  await expect(page.getByTestId('master-row')).toHaveCount(1)
+  await page.getByTestId('batch-filter').selectOption('')
+  await page.getByTestId('search-input').fill('')
+  await expect(page.getByText('显示 278 行')).toBeVisible()
+
   // 单击批次格照样编辑（稍等一下才出编辑框）
   await page.locator('[data-cell="277:1"]').click()
   await expect(page.getByTestId('cell-editor')).toHaveValue(BATCH_LAST)
