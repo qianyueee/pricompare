@@ -1,4 +1,5 @@
 import { KK_COL } from '../export/kkLayout'
+import { isKitTotalCells } from './kitSpec'
 import type { MasterCell } from './model'
 import { xmlEscape } from './patchExport'
 
@@ -22,6 +23,8 @@ const GRADE_RES = [
   /(?:^|\D)(10|20|30)\s*级/g, // 30级、10级HV（不用后行断言：旧版 Safari 不认）
   /LEVEL?\s*[:#-]?\s*(10|20|30)(?!\d)/gi, // LEVEL 20、Level 30、LEVE 10（原表里有这种笔误）
   /CLASS\s*[:#-]?\s*(10|20|30)(?!\d)/gi,
+  // 询价时预建的行（2026-11-19 起）清洗写成 L30 / L20 / L10（凯维报价单的「30级」那种写法之外的另一种）
+  /(?:^|[^A-Za-z])L\s*(10|20|30)(?!\d)/g,
 ]
 
 /** 从清洗要求原文里认出 10/20/30 级；认不出返回 null。同一格写了几个等级时取最严的（数字最小） */
@@ -50,9 +53,14 @@ export function roundQuoteEa(usd: number): number {
 
 /**
  * 一行的对客报价：系数按清洗等级（认不出按 30 级）；value 是 H 为数字时算好的美元价，
- * H 空着或写的是文字时为 null——公式照样写，导出后在 Excel 里填上 H 就自动算出来
+ * H 空着或写的是文字时为 null——公式照样写，导出后在 Excel 里填上 H 就自动算出来。
+ * 套件合计行（kitSpec.ts）例外：fixed = true，value 是总表里存的各零件对客价之和，导出写数值不写公式
  */
-export function quoteEaFor(cells: readonly MasterCell[]): { value: number | null; multiplier: number } {
+export function quoteEaFor(cells: readonly MasterCell[]): { value: number | null; multiplier: number; fixed?: boolean } {
+  if (isKitTotalCells(cells)) {
+    const u = cells[KK_COL.quoteEa]
+    return { value: typeof u === 'number' && Number.isFinite(u) ? u : null, multiplier: QUOTE_EA_DEFAULT_MULTIPLIER, fixed: true }
+  }
   const h = cells[KK_COL.quoteEach]
   const grade = parseCleaningGrade(cells[KK_COL.cleaningSpec] ?? null)
   const multiplier = grade === null ? QUOTE_EA_DEFAULT_MULTIPLIER : QUOTE_EA_MULTIPLIERS[grade]
@@ -74,6 +82,7 @@ export function quoteEaFormula(hRef: string, multiplier: number): string {
 export function quoteEaCellXml(ref: string, s: string | null, hRef: string, cells: readonly MasterCell[]): string {
   const q = quoteEaFor(cells)
   const sAttr = s ? ` s="${s}"` : ''
+  if (q.fixed) return q.value === null ? (s ? `<c r="${ref}"${sAttr}/>` : '') : `<c r="${ref}"${sAttr}><v>${q.value}</v></c>`
   const f = xmlEscape(quoteEaFormula(hRef, q.multiplier))
   return q.value === null
     ? `<c r="${ref}"${sAttr} t="str"><f>${f}</f><v></v></c>`

@@ -9,6 +9,7 @@ import { analyzeSheet } from '../engine/analyze'
 import { KK_COL, KK_VENDOR_COLS } from '../engine/export/kkLayout'
 import { cleanAmountString, cleanMasterAmounts } from '../engine/master/clean'
 import { planAddRows, type AddRowInput } from '../engine/master/addRows'
+import { formatKitSpec, isKitTotalRow, parseKitSpec } from '../engine/master/kitSpec'
 import { planMerge, type MergeOptions, type MergePlan } from '../engine/master/merge'
 import { normalizeReceivedDate, todayYmd } from '../engine/master/quoteNo'
 import { isDataRow, isPlaceholderRow, parseMasterWorkbook, type MasterCell, type MasterData } from '../engine/master/model'
@@ -51,7 +52,10 @@ const HELP = `用法：node cli.mjs <命令> [参数]
   add-rows --rows <add.json> --batch B [--dry-run]
                                            预建询价行（询价邮箱流程收到 RFQ 时用）：每个零件每档数量一行，
                                            价格、交期、备注留空；组里已有同 P/N + 同数量的跳过。建出的行标为预建行，
-                                           之后并入报价时只填价格交期等，规格列谁都不覆盖
+                                           之后并入报价时只填价格交期等，规格列谁都不覆盖。
+                                           套件/装配询价再加套件合计行：{"pn":套件料号,"qty":几套,
+                                           "kit":{"members":[{"pn":零件,"per":每套几件}]}}，插在本组最后一行后面，
+                                           价格按零件行自动加总（每次总表改动都重算）
   batches [--last N]                       最近的询价组：行号范围、各家已填几行
   rows [--batch B] [--pn P] [--last N] [--json]
                                            查总表行（Excel 行号、各家价格、单号、交期、备注）
@@ -447,8 +451,20 @@ async function addRowsCmd() {
   input.forEach((r, i) => {
     if (!r || typeof r.pn !== 'string' || !r.pn.trim()) throw new CliError(`第 ${i + 1} 行缺少 pn`)
     if (r.qty !== undefined && r.qty !== null && !Number.isFinite(Number(r.qty))) throw new CliError(`第 ${i + 1} 行 qty 不是数字`)
+    if (r.kit !== undefined && r.kit !== null) {
+      const ms = r.kit.members
+      if (!Array.isArray(ms) || ms.length === 0) throw new CliError(`第 ${i + 1} 行 kit.members 应是非空数组`)
+      ms.forEach((m, j) => {
+        if (!m || typeof m.pn !== 'string' || !m.pn.trim()) throw new CliError(`第 ${i + 1} 行 kit 第 ${j + 1} 个零件缺少 pn`)
+        if (!Number.isFinite(Number(m.per)) || Number(m.per) <= 0) throw new CliError(`第 ${i + 1} 行 kit 第 ${j + 1} 个零件 per 不是正数`)
+      })
+    }
   })
-  const rowsIn = input.map((r) => ({ ...r, qty: r.qty === undefined || r.qty === null ? null : Number(r.qty) }))
+  const rowsIn = input.map((r) => ({
+    ...r,
+    qty: r.qty === undefined || r.qty === null ? null : Number(r.qty),
+    ...(r.kit ? { kit: { members: r.kit.members.map((m) => ({ pn: m.pn.trim(), per: Number(m.per) })) } } : {}),
+  }))
   const dryRun = values['dry-run'] ?? false
   // 预建行是在表尾新增：期间别人删过行就重来（最多 3 次），不会写错位置
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -467,7 +483,8 @@ async function addRowsCmd() {
       for (const it of plan.items) {
         const r = it.input
         const where = it.kind === 'add' ? `新建 第${excelRow(it.rowIndex)}行` : `跳过（已有${it.rowIndex >= 0 ? ` 第${excelRow(it.rowIndex)}行` : ''}）`
-        out(`  ${where} ${r.pn} ×${r.qty ?? '?'}  ${[r.material, r.surfaceFinish, r.cleaningSpec, r.process].map((v) => v || '—').join(' / ')}`)
+        if (r.kit) out(`  ${where} ${r.pn} ×${r.qty ?? '?'} 套  套件合计：${formatKitSpec(r.kit.members)}`)
+        else out(`  ${where} ${r.pn} ×${r.qty ?? '?'}  ${[r.material, r.surfaceFinish, r.cleaningSpec, r.process].map((v) => v || '—').join(' / ')}`)
       }
       return
     }
@@ -513,6 +530,7 @@ async function rows() {
         picked.map(({ row, index }) => ({
           excelRow: excelRow(index),
           ...(row.origin ? { origin: row.origin } : {}),
+          ...(isKitTotalRow(row) ? { kit: parseKitSpec(row.cells[KK_COL.comment2]) } : {}),
           ...Object.fromEntries(ROW_COLS.map((c) => [colName(c), row.cells[c] ?? null])),
         })),
         null,
@@ -526,7 +544,8 @@ async function rows() {
     const parts = ROW_COLS.map((c) => [c, row.cells[c]] as const)
       .filter(([, v]) => v !== null && v !== undefined && v !== '')
       .map(([c, v]) => `${colName(c)}=${text(v)}`)
-    out(`  第${excelRow(index)}行${row.origin === 'intake' ? '（预建）' : ''}  ${parts.join(' | ')}`)
+    const tag = isKitTotalRow(row) ? '（套件合计）' : row.origin === 'intake' ? '（预建）' : ''
+    out(`  第${excelRow(index)}行${tag}  ${parts.join(' | ')}`)
   }
 }
 

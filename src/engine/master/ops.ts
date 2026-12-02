@@ -1,4 +1,5 @@
-import { applyAddRows, planAddRows, type AddRowInput } from './addRows'
+import { applyAddRows, isKitInput, planAddRows, type AddRowInput } from './addRows'
+import { refreshKitTotals } from './kitTotal'
 import { applyMerge, planMerge, type MergeOptions, type MergePlan } from './merge'
 import { deleteMasterRows } from './edit'
 import { KK_COL_COUNT, withCells, type MasterCell, type MasterData, type MasterRow, type MasterRowOrigin } from './model'
@@ -194,15 +195,14 @@ function addRows(master: MasterData, batch: string, inputs: AddRowInput[], origi
   const stats = { add: plan.addCount, skip: plan.skipCount }
   if (plan.addCount === 0) return { master, inverse: null, changedCells: 0, added: stats }
   const next = applyAddRows(master, plan, origin)
-  const base = master.rows.length
-  // 撤销：接在表尾的新行整行删掉；占用的预编号空行清回只剩 A 列序号
+  // 撤销：新建的行（接在表尾的、插进组里的套件合计行）整行删掉；占用的预编号空行清回只剩 A 列序号
   const appended: number[] = []
   const refill: CellChange[] = []
   let changedCells = 0
   for (const it of plan.items) {
     if (it.kind !== 'add' || !it.cells) continue
     changedCells += it.cells.filter((c, i) => i > 0 && c !== null).length
-    if (it.rowIndex >= base) appended.push(it.rowIndex)
+    if (!it.placeholder) appended.push(it.rowIndex)
     else it.cells.forEach((c, col) => col > 0 && c !== null && refill.push({ row: it.rowIndex, col, value: null }))
   }
   const undo: MasterOp[] = []
@@ -216,8 +216,17 @@ function addRows(master: MasterData, batch: string, inputs: AddRowInput[], origi
   }
 }
 
-/** 在给定总表上应用一个操作（纯函数，不修改入参） */
+/**
+ * 在给定总表上应用一个操作（纯函数，不修改入参）。
+ * 应用完再重算套件合计行（kitTotal.ts）：合计是按零件行算出来的，不进撤销——撤销还原零件行后会再算一遍
+ */
 export function applyMasterOp(master: MasterData, op: MasterOp): OpResult {
+  const r = applyOne(master, op)
+  const k = refreshKitTotals(r.master)
+  return k.changed === 0 ? r : { ...r, master: k.master, changedCells: r.changedCells + k.changed }
+}
+
+function applyOne(master: MasterData, op: MasterOp): OpResult {
   switch (op.kind) {
     case 'setCells':
       return setCells(master, op.cells)
@@ -255,9 +264,10 @@ function batch(master: MasterData, ops: MasterOp[]): OpResult {
   }
 }
 
-/** 操作是否会让已有行的下标移动（删行 / 插回行 / 整表替换）；只改格和并入不会 */
+/** 操作是否会让已有行的下标移动（删行 / 插回行 / 整表替换 / 往组里插套件合计行）；只改格和并入不会 */
 export function opShiftsRows(op: MasterOp): boolean {
   if (op.kind === 'batch') return op.ops.some(opShiftsRows)
+  if (op.kind === 'addRows') return op.rows.some(isKitInput)
   return op.kind === 'deleteRows' || op.kind === 'restoreRows' || op.kind === 'replace'
 }
 
