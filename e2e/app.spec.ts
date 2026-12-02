@@ -803,3 +803,77 @@ test('搜索后双击批次显示整批、返回搜索；格子里的字可选�
     .poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).split('\t').slice(0, 3))
     .toEqual([BATCH_LAST, '2', '3000641-000'])
 })
+
+test('批次下拉的 Consolidated：只看表里的零件，后面跟着各批的询价；双击 Consolidated 组的批次格也进这个视图', async ({ page }) => {
+  const CONS = 'Consolidated PO20261128KK'
+  const { KK_HEADERS } = await import('../src/engine/export/kkLayout')
+  const wb = new ExcelJS.Workbook()
+  const ws = wb.addWorksheet('KK询价汇总')
+  ws.getRow(1).values = [...KK_HEADERS]
+  const data: [string, number, string | null, string, number, number | null, number | null][] = [
+    ['20261101 Alpha', 1, '1000001-000', 'BRACKET, ALPHA', 5, 100, null], // 0
+    ['20261101 Alpha', 2, '1000002-000', 'PLATE, ALPHA', 5, 200, null], // 1 不在 Consolidated 表里
+    ['20261110 Beta', 1, '1000001-000_AB', 'BRACKET, BETA', 10, 90, null], // 2 料号带版本后缀
+    ['20261110 Beta', 2, '1000003-000', 'COVER, BETA', 1, 50, null], // 3
+    [CONS, 1, '1000001-000', 'BRACKET, PO', 20, null, 480], // 4
+    [CONS, 2, '1000009-000', 'HOUSING, PO', 1, null, 250], // 5 别的批次没询过
+    [CONS, 3, null, 'JIG, STOPPER', 2, null, null], // 6 没有 P/N
+  ]
+  data.forEach(([batch, item, pn, desc, qty, hc, skw], i) => {
+    const r = ws.getRow(2 + i)
+    r.getCell(1).value = i + 1
+    r.getCell(2).value = batch
+    r.getCell(3).value = item
+    if (pn) r.getCell(4).value = pn
+    r.getCell(6).value = desc
+    r.getCell(7).value = qty
+    if (hc !== null) r.getCell(10).value = hc
+    if (skw !== null) r.getCell(11).value = skw
+  })
+  const path = join(TMP, 'KKMasterCons.xlsx')
+  writeFileSync(path, Buffer.from(await wb.xlsx.writeBuffer()))
+  await page.goto('/')
+  await page.evaluate(() => localStorage.clear())
+  await page.reload()
+  await page.setInputFiles('[data-testid=file-input]', [path])
+  await page.getByTestId('confirm-master-import').click()
+  await expect(page.getByText('显示 7 行')).toBeVisible()
+
+  // 下拉：全部批次下面先是 Consolidated 视图，普通批次里不再单列这一组
+  const filter = page.getByTestId('batch-filter')
+  await expect(filter.locator('option')).toHaveText(['全部批次', `${CONS}（零件 + 询价）`, '20261110 Beta', '20261101 Alpha'])
+  await filter.selectOption(`cons:${CONS}`)
+  const order = async () =>
+    page.getByTestId('master-row').evaluateAll((trs) => trs.map((tr) => tr.querySelector('[data-cell$=":3"]')?.getAttribute('data-cell')))
+  await expect.poll(order).toEqual(['4:3', '2:3', '0:3', '5:3', '6:3'])
+  await expect(page.getByTestId('cons-summary')).toContainText('3 个零件，1 个有询价')
+  await expect(page.locator('tr[data-marked]')).toHaveCount(3) // Consolidated 表自己的行标黄
+  await expect(page.locator('[data-cell="4:10"]')).toHaveText('480')
+
+  // 视图里搜索：只在表里的零件里搜
+  await page.getByTestId('search-input').fill('1000003')
+  await expect(page.getByTestId('master-row')).toHaveCount(0)
+  await page.getByTestId('search-input').fill('1000001')
+  await expect.poll(order).toEqual(['4:3', '2:3', '0:3'])
+  // 双击别的批次进整批，「← 返回」回到 Consolidated 视图的搜索
+  await page.locator('[data-cell="2:1"]').dblclick()
+  await expect(filter).toHaveValue('20261110 Beta')
+  await expect(page.getByTestId('master-row')).toHaveCount(2)
+  await page.getByTestId('batch-jump-back').click()
+  await expect(filter).toHaveValue(`cons:${CONS}`)
+  await expect(page.getByTestId('search-input')).toHaveValue('1000001')
+  await expect(page.getByTestId('master-row')).toHaveCount(3)
+
+  // 全部批次里双击 Consolidated 组的批次格：进的是 Consolidated 视图
+  await page.getByTestId('search-input').fill('')
+  await filter.selectOption('')
+  await expect(page.getByText('显示 7 行')).toBeVisible()
+  await page.locator('[data-cell="5:1"]').dblclick()
+  await expect(filter).toHaveValue(`cons:${CONS}`)
+  await expect(page.getByTestId('batch-jump')).toContainText(CONS)
+  await expect(page.getByTestId('batch-jump')).not.toContainText('整批')
+  await expect(page.getByTestId('master-row')).toHaveCount(5)
+  await page.getByTestId('batch-jump-back').click()
+  await expect(filter).toHaveValue('')
+  await expect(page.getByText('显示 7 行')).toBeVisible()
+})
