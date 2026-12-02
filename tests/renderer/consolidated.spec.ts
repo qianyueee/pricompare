@@ -121,4 +121,29 @@ describe('Consolidated 行的批次写 PO 号、AE 列写来自哪张表', () =>
     expect(v.parts).toBe(5)
     expect(v.quoted).toBe(3)
   })
+
+  it('询价行的批次列显示 PO 号（同一零件几张 PO 就连起来），原批次放 batchNote，总表不动', () => {
+    const v = consolidatedView(rows2, TABLE)
+    const shown = Object.fromEntries(v.items.map((it) => [it.index, [it.row.cells[1], it.batchNote]]))
+    expect(shown[2]).toEqual(['22565457', '20261117 Yao-Chung'])
+    expect(shown[10]).toEqual(['22567829 / 22567832', '20261201 Late'])
+    expect(shown[0]).toEqual(['22567829 / 22567832', '20261113 Amit'])
+    expect(shown[1]).toEqual(['22567829 / 22567832', '20261113 Amit'])
+    expect(shown[3]).toEqual(['22565457', undefined]) // 表里自己的行原样
+    expect(v.items.find((it) => it.index === 2)!.row.cells[3]).toBe('1321640-000') // 别的格子照旧
+    expect(rows2[2]!.cells[1]).toBe('20261117 Yao-Chung') // 总表里的行没改
+  })
+
+  it('搜 PO 号或原批次都能搜到询价行', () => {
+    const byPo = consolidatedView(rows2, TABLE, (r) => String(r.cells[1]).includes('22565457'))
+    expect(byPo.items.map((it) => it.index)).toEqual([3, 2])
+    const byBatch = consolidatedView(rows2, TABLE, (r) => String(r.cells[1]).includes('Yao-Chung'))
+    expect(byBatch.items.map((it) => it.index)).toEqual([2])
+  })
+
+  it('早先整组一个组名的写法没有 PO 号：询价行批次不换', () => {
+    const v = consolidatedView(rows, CONS)
+    expect(v.items.every((it) => it.batchNote === undefined)).toBe(true)
+    expect(v.items.find((it) => it.index === 8)!.row).toBe(rows[8])
+  })
 })
