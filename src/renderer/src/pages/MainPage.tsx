@@ -233,7 +233,8 @@ export default function MainPage() {
       if (!batch || (batchFilter === target && !search.trim())) return // 已经在看整批
       const marks = new Set<number>(
         search.trim()
-          ? visibleRef.current.filter((it) => batchOf(it.row) === batch).map((it) => it.index)
+          ? // 按总表里的批次比（Consolidated 视图里询价行的批次列显示的是 PO 号）
+            visibleRef.current.filter((it) => batchOf(rows[it.index]) === batch).map((it) => it.index)
           : [rowIndex],
       )
       setBatchJump({ batch: target, prevSearch: search, prevBatch: batchFilter, marks, row: rowIndex })
@@ -466,7 +467,7 @@ export default function MainPage() {
         {consView && consBatch !== null && !inBatchJump && (
           <span
             data-testid="cons-summary"
-            title="黄底是 Consolidated 表里的行（K 列 SKW 是表里的凯维价）；每行下面跟着同一 P/N 在各批询价里的行"
+            title="黄底是 Consolidated 表里的行（K 列 SKW 是表里的凯维价）；每行下面跟着同一 P/N 在各批询价里的行，批次列也显示 PO 号（鼠标停在上面能看到原来的询价批次，双击打开那一批）"
             className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs text-amber-800"
           >
             {consView.parts} 个零件，{consView.quoted} 个有询价 · 黄底是 Consolidated 表的行

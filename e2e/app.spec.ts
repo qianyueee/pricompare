@@ -858,8 +858,14 @@ test('批次下拉的 Consolidated：只看表里的零件（批次写 PO 号）
   await expect(page.getByTestId('cons-summary')).toContainText('3 个零件，1 个有询价')
   await expect(page.locator('tr[data-marked]')).toHaveCount(3) // Consolidated 表自己的行标黄
   await expect(page.locator('[data-cell="4:10"]')).toHaveText('480')
+  // 询价行的批次列也显示这个零件的 PO 号；原来的询价批次在鼠标提示里
+  await expect(page.locator('[data-cell="2:1"]')).toHaveText('22566837')
+  await expect(page.locator('[data-cell="0:1"]')).toHaveText('22566837')
+  await expect(page.locator('[data-cell="2:1"]')).toHaveAttribute('title', /询价批次 20261110 Beta/)
 
-  // 视图里搜索：只在表里的零件里搜
+  // 视图里搜索：只在表里的零件里搜；搜 PO 号也带出它下面的询价行
+  await page.getByTestId('search-input').fill('22566837')
+  await expect.poll(order).toEqual(['4:3', '2:3', '0:3', '5:3'])
   await page.getByTestId('search-input').fill('1000003')
   await expect(page.getByTestId('master-row')).toHaveCount(0)
   await page.getByTestId('search-input').fill('1000001')
@@ -884,4 +890,9 @@ test('批次下拉的 Consolidated：只看表里的零件（批次写 PO 号）
   await page.getByTestId('batch-jump-back').click()
   await expect(filter).toHaveValue(`cons:${CONS}`)
   await expect(page.getByTestId('master-row')).toHaveCount(5)
+
+  // 只改显示：回到全部批次，这些行还是原来的询价批次
+  await filter.selectOption('')
+  await expect(page.locator('[data-cell="2:1"]')).toHaveText('20261110 Beta')
+  await expect(page.locator('[data-cell="0:1"]')).toHaveText('20261101 Alpha')
 })

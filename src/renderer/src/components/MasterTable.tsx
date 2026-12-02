@@ -200,6 +200,8 @@ interface RowProps {
   hiddenCols: ReadonlySet<number>
   stickyLeft: readonly number[]
   onFinishEdit: (rowIndex: number, col: number, value: string | null) => void
+  /** 批次列显示的是 PO 号（Consolidated 视图的询价行）时，总表里原来的批次：提示里给出，编辑时用它 */
+  batchNote?: string
 }
 
 const MasterRowView = memo(function MasterRowView({
@@ -213,6 +215,7 @@ const MasterRowView = memo(function MasterRowView({
   hiddenCols,
   stickyLeft,
   onFinishEdit,
+  batchNote,
 }: RowProps) {
   const spans = parseSpans(rangeSpans)
   // 供应商列最低价高亮（≥2 家有数值才标）
@@ -243,9 +246,11 @@ const MasterRowView = memo(function MasterRowView({
             title={
               c === 0
                 ? '点击选中本行；按住拖动可多选（用于比价/复制/删除）'
-                : c === KK_COL.name && cellText(v)
-                  ? `${cellText(v)}（双击显示整批）`
-                  : cellText(v)
+                : c === KK_COL.name && batchNote !== undefined
+                  ? `PO ${cellText(v)} · 询价批次 ${batchNote}（双击显示整批）`
+                  : c === KK_COL.name && cellText(v)
+                    ? `${cellText(v)}（双击显示整批）`
+                    : cellText(v)
             }
             style={isSticky ? { position: 'sticky', left: stickyLeft[c], zIndex: 1 } : undefined}
             className={`overflow-hidden border-r border-b border-slate-100 text-xs text-ellipsis whitespace-nowrap ${
@@ -271,7 +276,11 @@ const MasterRowView = memo(function MasterRowView({
             } ${tinted ? SEL_TINT : ''}`}
           >
             {isEditing ? (
-              <CellEditor initial={cellText(v)} onDone={(value) => onFinishEdit(rowIndex, c, value)} />
+              <CellEditor
+                // 批次列显示的是 PO 号时，改的是总表里原来的批次
+                initial={c === KK_COL.name && batchNote !== undefined ? batchNote : cellText(v)}
+                onDone={(value) => onFinishEdit(rowIndex, c, value)}
+              />
             ) : c === 0 && selected ? (
               '✓'
             ) : (
@@ -299,7 +308,7 @@ export interface CellRange {
 }
 
 export default function MasterTable(props: {
-  rows: { row: MasterRow; index: number }[]
+  rows: { row: MasterRow; index: number; batchNote?: string }[]
   hasMaster: boolean
   /** 只读账号：单击格子不进入编辑 */
   readOnly: boolean
@@ -607,7 +616,7 @@ export default function MasterTable(props: {
               <td colSpan={shownCols.length} />
             </tr>
           )}
-          {props.rows.slice(start, end).map(({ row, index }, k) => {
+          {props.rows.slice(start, end).map(({ row, index, batchNote }, k) => {
             const i = start + k
             return (
               <MasterRowView
@@ -622,6 +631,7 @@ export default function MasterTable(props: {
                 hiddenCols={props.hiddenCols}
                 stickyLeft={stickyLeft}
                 onFinishEdit={finishEdit}
+                batchNote={batchNote}
               />
             )
           })}
