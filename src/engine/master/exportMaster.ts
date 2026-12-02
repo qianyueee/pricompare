@@ -117,10 +117,13 @@ async function rewriteOriginal(
     }
     if (quoteEaFormulas && isDataRow(row)) {
       const quoteEa = quoteEaFor(row.cells)
-      r.getCell(KK_COL.quoteEa + 1).value = {
-        formula: quoteEaFormula(`H${i + 2}`, quoteEa.multiplier),
-        result: quoteEa.value ?? '',
-      }
+      // 套件合计行：U 是各零件对客价之和，写数值
+      r.getCell(KK_COL.quoteEa + 1).value = quoteEa.fixed
+        ? quoteEa.value
+        : {
+            formula: quoteEaFormula(`H${i + 2}`, quoteEa.multiplier),
+            result: quoteEa.value ?? '',
+          }
     }
   })
   // 清掉比当前数据多出来的旧行值（例如删过行后）
@@ -164,10 +167,13 @@ async function buildFresh(master: MasterData, quoteEaFormulas = false): Promise<
     })
     if (quoteEaFormulas && isDataRow(row)) {
       const quoteEa = quoteEaFor(row.cells)
-      r.getCell(KK_COL.quoteEa + 1).value = {
-        formula: quoteEaFormula(`H${i + 2}`, quoteEa.multiplier),
-        result: quoteEa.value ?? '',
-      }
+      // 套件合计行：U 是各零件对客价之和，写数值
+      r.getCell(KK_COL.quoteEa + 1).value = quoteEa.fixed
+        ? quoteEa.value
+        : {
+            formula: quoteEaFormula(`H${i + 2}`, quoteEa.multiplier),
+            result: quoteEa.value ?? '',
+          }
     }
   })
   for (const sheet of master.passthrough) {

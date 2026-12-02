@@ -59,6 +59,12 @@ describe('清洗等级识别', () => {
     ['EANING SPECIFICATION 0577777-XXX TO LEVE 10', 10],
     ['DOC 0577777-XXX - LEVEL 30.', 30],
     ['LEVEL 10 / LEVEL 30', 10], // 写了两个取最严的
+    ['L30', 30], // 询价时预建的行的写法
+    ['L20', 20],
+    ['L10', 10],
+    ['905-610019-001 L30', 30],
+    ['L50', null],
+    ['LEVEL 20', 20],
     ['不详', null],
     ['SPECIFICATION 905-610019-001', null], // 编号里的 10 不算
     ['SPEC.0233944-000, CLASS GP.', null],
@@ -185,6 +191,30 @@ describe('导出所选 / 比价页「总表格式」导出：U 列写公式', ()
     expect(ws.getCell('U3').value).toEqual({ formula: quoteEaFormula('H3', 4.2), result: 320 })
     expect(ws.getCell('H4').value).toBeNull()
     expect((ws.getCell('U4').value as { formula: string }).formula).toBe(quoteEaFormula('H4', 4.5))
+  })
+})
+
+describe('套件合计行：U 写各零件对客价之和（数值，不写公式）', () => {
+  it('导出所选（原表模板 / 从零重建）都写数值', async () => {
+    const original = await makeMaster()
+    const master = parse(original)
+    const kit: MasterCell[] = KK_HEADERS.map(() => null)
+    kit[KK_COL.name] = 'X'
+    kit[KK_COL.pn] = 'KIT-1'
+    kit[KK_COL.quoteEach] = 2100
+    kit[KK_COL.quoteEa] = 1480
+    kit[KK_COL.comment2] = 'KIT合计：A×1 + B×2'
+    const withKit: MasterData = { ...master, rows: [...master.rows, { cells: kit }] }
+    const k = withKit.rows.length - 1
+    for (const orig of [original, null]) {
+      const out = await buildMasterSubsetWorkbook(withKit, [0, k], orig, { quoteEaFormula: true })
+      const wb = new ExcelJS.Workbook()
+      await wb.xlsx.load(out.buffer)
+      const ws = wb.getWorksheet('KK询价汇总') ?? wb.worksheets[0]!
+      expect(ws.getCell('U2').value).toEqual({ formula: quoteEaFormula('H2', 4.2), result: 660 })
+      expect(ws.getCell('U3').value).toBe(1480)
+      expect(ws.getCell('H3').value).toBe(2100)
+    }
   })
 })
 
