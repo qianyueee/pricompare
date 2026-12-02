@@ -13,6 +13,13 @@ import FileChip from '../components/FileChip'
 import MasterTable, { type CellRange, type ScrollTarget } from '../components/MasterTable'
 import { todayBatch, useSession } from '../store/session'
 import { copyTable } from '../utils/clipboard'
+import {
+  consBatchOf,
+  consFilterValue,
+  consolidatedView,
+  filterLabel,
+  isConsolidatedBatch,
+} from '../utils/consolidated'
 
 const ALL_EDIT_COLS = Array.from({ length: KK_COL_COUNT - 1 }, (_, i) => i + 1) // B..AH（A 列序号不参与清空）
 
@@ -27,6 +34,7 @@ const BATCH_OPTIONS = 60
 
 /** 双击批次格进入整批时记下的：从哪来（返回时恢复）、哪几行标黄 */
 interface BatchJump {
+  /** 下拉的值：批次名，或 Consolidated 视图（cons: 前缀） */
   batch: string
   /** 进来前的搜索词、批次筛选 */
   prevSearch: string
@@ -38,6 +46,10 @@ interface BatchJump {
 }
 
 const batchOf = (row: MasterRow | undefined) => String(row?.cells[1] ?? '').trim()
+
+/** 搜索框比对的内容：P/N、描述、批次、报价单号 */
+const searchHay = (row: MasterRow) =>
+  `${row.cells[3] ?? ''} ${row.cells[5] ?? ''} ${row.cells[1] ?? ''} ${row.cells[21] ?? ''}`.toLowerCase()
 
 /** 框选的几块格区按行展开：落在任一块里的行（按显示顺序），带上这一行所在各块的列区间 */
 function rangeRows(ranges: readonly CellRange[], vis: readonly { row: MasterRow; index: number }[]) {
@@ -171,18 +183,26 @@ export default function MainPage() {
     return out
   }, [rows])
 
+  // Consolidated PO 表存成的组（组名 Consolidated 开头）单独列在「全部批次」下面，选中看表里零件 + 各批询价
+  const consBatches = useMemo(() => batches.filter(isConsolidatedBatch), [batches])
+  const plainBatches = useMemo(() => batches.filter((b) => !isConsolidatedBatch(b)).slice(0, BATCH_OPTIONS), [batches])
+  const consBatch = consBatchOf(batchFilter)
+
+  const consView = useMemo(() => {
+    if (consBatch === null) return null
+    const q = search.trim().toLowerCase()
+    return consolidatedView(rows, consBatch, (row) => !q || searchHay(row).includes(q))
+  }, [rows, consBatch, search])
+
   const visible = useMemo(() => {
+    if (consView) return consView.items
     const q = search.trim().toLowerCase()
     const filtered = rows
       .map((row, index) => ({ row, index }))
       .filter(({ row }) => {
         if (!showEmpty && !isDataRow(row)) return false
         if (batchFilter && String(row.cells[1] ?? '').trim() !== batchFilter) return false
-        if (q) {
-          const hay =
-            `${row.cells[3] ?? ''} ${row.cells[5] ?? ''} ${row.cells[1] ?? ''} ${row.cells[21] ?? ''}`.toLowerCase()
-          if (!hay.includes(q)) return false
-        }
+        if (q && !searchHay(row).includes(q)) return false
         return true
       })
     // 显示时最新批次在最上（按批次块倒序，批次内部保持原顺序）；导出仍按原表顺序
@@ -197,7 +217,7 @@ export default function MainPage() {
     }
     blocks.reverse()
     return [...blocks.flatMap((b) => b.items), ...empty]
-  }, [rows, search, batchFilter, showEmpty])
+  }, [rows, search, batchFilter, showEmpty, consView])
 
   // 事件回调里取最新可见序列（拖选/复制/清空都按显示顺序换算）
   const visibleRef = useRef(visible)
@@ -207,15 +227,17 @@ export default function MainPage() {
   const openBatch = useCallback(
     (rowIndex: number) => {
       const batch = batchOf(rows[rowIndex])
-      if (!batch || (batchFilter === batch && !search.trim())) return // 已经在看整批
+      // 双击 Consolidated 组的批次格：进 Consolidated 视图（表里零件 + 各批询价）
+      const target = batch && isConsolidatedBatch(batch) ? consFilterValue(batch) : batch
+      if (!batch || (batchFilter === target && !search.trim())) return // 已经在看整批
       const marks = new Set<number>(
         search.trim()
           ? visibleRef.current.filter((it) => batchOf(it.row) === batch).map((it) => it.index)
           : [rowIndex],
       )
-      setBatchJump({ batch, prevSearch: search, prevBatch: batchFilter, marks, row: rowIndex })
+      setBatchJump({ batch: target, prevSearch: search, prevBatch: batchFilter, marks, row: rowIndex })
       setSearch('')
-      setBatchFilter(batch)
+      setBatchFilter(target)
       setScrollTo({ index: rowIndex, seq: Date.now() })
     },
     [rows, search, batchFilter],
@@ -232,7 +254,8 @@ export default function MainPage() {
 
   // 手动改了批次筛选或搜索就不算在「整批」里了：标黄和返回一起取消
   const inBatchJump = batchJump !== null && batchFilter === batchJump.batch && search === ''
-  const marks = inBatchJump ? batchJump.marks : NO_MARKS
+  // Consolidated 视图里组自己的行（PO 行）标黄，和后面各批的询价行分开
+  const marks = inBatchJump ? batchJump.marks : consView ? consView.poRows : NO_MARKS
 
   const rowDrag = useCallback((vFrom: number, vTo: number, base: ReadonlySet<number>) => {
     setSelCols(new Set())
@@ -421,7 +444,8 @@ export default function MainPage() {
             data-testid="batch-jump"
             className="flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 py-0.5 pr-0.5 pl-2.5 text-xs text-amber-800"
           >
-            整批 {batchJump.batch}
+            {consBatchOf(batchJump.batch) !== null ? '' : '整批 '}
+            {filterLabel(batchJump.batch)}
             {batchJump.prevSearch.trim() && <span className="text-amber-600">· 黄底是刚才搜到的</span>}
             <button
               type="button"
@@ -433,9 +457,18 @@ export default function MainPage() {
               {batchJump.prevSearch.trim()
                 ? `← 返回搜索「${batchJump.prevSearch.trim()}」`
                 : batchJump.prevBatch
-                  ? `← 返回 ${batchJump.prevBatch}`
+                  ? `← 返回 ${filterLabel(batchJump.prevBatch)}`
                   : '← 返回全部批次'}
             </button>
+          </span>
+        )}
+        {consView && consBatch !== null && !inBatchJump && (
+          <span
+            data-testid="cons-summary"
+            title="黄底是 Consolidated 表里的行（K 列 SKW 是表里的凯维价）；每行下面跟着同一 P/N 在各批询价里的行"
+            className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs text-amber-800"
+          >
+            {consView.parts} 个零件，{consView.quoted} 个有询价 · 黄底是 Consolidated 表的行
           </span>
         )}
         <select
@@ -445,14 +478,19 @@ export default function MainPage() {
             setBatchFilter(e.target.value)
             setBatchJump(null)
           }}
-          className="max-w-48 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+          className={`rounded-lg border px-2 py-1.5 text-xs ${consBatch !== null ? 'max-w-72 border-amber-300 bg-amber-50' : 'max-w-48 border-slate-300 bg-white'}`}
         >
           <option value="">全部批次</option>
+          {consBatches.map((b) => (
+            <option key={`cons-${b}`} value={consFilterValue(b)}>
+              {b}（零件 + 询价）
+            </option>
+          ))}
           {/* 双击进来的是较早的批次（不在最近 60 个里）时也列出来，下拉才显示得对 */}
-          {batchFilter && !batches.slice(0, BATCH_OPTIONS).includes(batchFilter) && (
+          {batchFilter && consBatch === null && !plainBatches.includes(batchFilter) && (
             <option value={batchFilter}>{batchFilter}</option>
           )}
-          {batches.slice(0, BATCH_OPTIONS).map((b) => (
+          {plainBatches.map((b) => (
             <option key={b} value={b}>
               {b}
             </option>
@@ -498,14 +536,14 @@ export default function MainPage() {
       <div className="text-[11px] text-slate-400">
         {readOnly ? (
           <>
-            最新批次显示在最上（导出仍按原顺序）· 双击批次显示整批 ·
+            最新批次显示在最上（导出仍按原顺序）· 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 ·
             格子里的字可拖选、双击选中后 Ctrl+C 复制，拖出格子是选多格 · A 列选行、表头选列（都可拖选多个；再拖一段、再框一块都是接着加选）→ Ctrl+C 复制 ·
             选行后可「导出所选」单独导出这几行 · Esc 取消全部选中 ·
             供应商列绿色 = 本行最低价 · 选行后 Ctrl+B 进入 NEGO 比价 · 新报价会自动出现在表里
           </>
         ) : (
           <>
-            最新批次显示在最上（导出仍按原顺序）· 双击批次显示整批 · 单击格子编辑（Enter 保存 / Esc 取消）·
+            最新批次显示在最上（导出仍按原顺序）· 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 · 单击格子编辑（Enter 保存 / Esc 取消）·
             格子里的字可拖选后 Ctrl+C 复制，拖出格子是选多格 ·
             A 列选行、表头选列（都可拖选多个；再拖一段、再框一块都是接着加选）→ Ctrl+C 复制 / Delete 清空 / 删除行按钮整行删除 / 导出所选 / Ctrl+Z 撤销 /
             Esc 取消全部选中 ·
