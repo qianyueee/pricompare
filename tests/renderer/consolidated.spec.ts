@@ -4,6 +4,8 @@ import {
   consBatchOf,
   consFilterValue,
   consolidatedView,
+  consTableOf,
+  consTables,
   filterLabel,
   isConsolidatedBatch,
 } from '../../src/renderer/src/utils/consolidated'
@@ -47,13 +49,14 @@ describe('Consolidated 视图', () => {
     expect(filterLabel('20261130 66793')).toBe('20261130 66793')
   })
 
-  it('每个零件先放 Consolidated 组的行，再放各批的询价行（新的在前）；不在表里的零件和空行不显示', () => {
+  it('按组里的顺序，每行后面放各批的询价行（新的在前）；不在表里的零件和空行不显示', () => {
     const v = consolidatedView(rows, CONS)
     expect(v.items.map((it) => it.index)).toEqual([
-      4, 9, 8, 0, // 1131987：组里两档，然后 20261130 55704、20260717 B
+      4, 8, 0, // 1131987：组里第一档，然后 20261130 55704、20260717 B
       5, // 0564236：只有组里这一行
       6, 3, 1, // 1321640：组里一行，然后带 _AB 后缀的、Yao-Chung 的
       7, // 没有 P/N 的 JIG
+      9, // 1131987 另一档：按组里的顺序排在最后，询价已在第一档后面
     ])
     expect([...v.poRows].sort((a, b) => a - b)).toEqual([4, 5, 6, 7, 9])
     expect(v.parts).toBe(4)
@@ -70,5 +73,52 @@ describe('Consolidated 视图', () => {
     const v = consolidatedView(rows, 'Consolidated PO20990101KK')
     expect(v.items).toEqual([])
     expect(v.parts).toBe(0)
+  })
+})
+
+describe('Consolidated 行的批次写 PO 号、AE 列写来自哪张表', () => {
+  const TABLE = 'Consolidated PO20261128KK'
+  const po = (no: number, poNo: string, line: number, pn: string | null, qty: number, k: MasterCell = null): MasterRow => {
+    const r = row(no, poNo, pn ?? '', qty, k)
+    r.cells[2] = line
+    if (!pn) r.cells[3] = null
+    r.cells[30] = TABLE
+    return r
+  }
+  const rows2: MasterRow[] = [
+    row(1, '20261113 Amit', '1328461-000', 3), // 0
+    row(2, '20261113 Amit', '1276190-000', 3), // 1
+    row(3, '20261117 Yao-Chung', '1321640-000', 7), // 2
+    po(4, '22565457', 10, '1321640-000', 7), // 3
+    po(5, '22567829', 10, '1328461-000', 1), // 4
+    po(6, '22567829', 20, '1276190-000', 1), // 5
+    po(7, '22567832', 10, '1328461-000', 1), // 6 同一零件在第二张 PO 上
+    po(8, '22567832', 20, '1276190-000', 1), // 7
+    po(9, 'ZNG0336471', 10, '0672112-000', 1), // 8
+    po(10, '22565340', 10, null, 2), // 9 JIG
+    row(11, '20261201 Late', '1328461-000', 1), // 10 后来又询了一次
+  ]
+
+  it('认出来源表：B 列或 AE 列以 Consolidated 开头', () => {
+    expect(consTableOf(rows2[3]!)).toBe(TABLE)
+    expect(consTableOf(rows2[0]!)).toBeNull()
+    expect(consTableOf(row(1, TABLE, '1-000', 1))).toBe(TABLE) // 早先整组一个组名的写法
+    expect(consTables(rows2)).toEqual([TABLE])
+  })
+
+  it('按表里的 PO 顺序排，同一零件的询价只跟在第一次出现后面', () => {
+    const v = consolidatedView(rows2, TABLE)
+    expect(v.items.map((it) => it.index)).toEqual([
+      3, 2, // 22565457-10 1321640 + Yao-Chung
+      4, 10, 0, // 22567829-10 1328461 + 后来那次、Amit
+      5, 1, // 22567829-20 1276190 + Amit
+      6, // 22567832-10 1328461（询价已在上面）
+      7, // 22567832-20 1276190
+      8, // ZNG0336471
+      9, // JIG
+    ])
+    expect([...v.poRows].sort((a, b) => a - b)).toEqual([3, 4, 5, 6, 7, 8, 9])
+    expect(v.parts).toBe(5)
+    expect(v.quoted).toBe(3)
   })
 })

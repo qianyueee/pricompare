@@ -17,6 +17,7 @@ import {
   consBatchOf,
   consFilterValue,
   consolidatedView,
+  consTables,
   filterLabel,
   isConsolidatedBatch,
 } from '../utils/consolidated'
@@ -183,8 +184,8 @@ export default function MainPage() {
     return out
   }, [rows])
 
-  // Consolidated PO 表存成的组（组名 Consolidated 开头）单独列在「全部批次」下面，选中看表里零件 + 各批询价
-  const consBatches = useMemo(() => batches.filter(isConsolidatedBatch), [batches])
+  // Consolidated PO 表（AE 列或组名以 Consolidated 开头的行）单独列在「全部批次」下面，选中看表里零件 + 各批询价
+  const consBatches = useMemo(() => consTables(rows), [rows])
   const plainBatches = useMemo(() => batches.filter((b) => !isConsolidatedBatch(b)).slice(0, BATCH_OPTIONS), [batches])
   const consBatch = consBatchOf(batchFilter)
 

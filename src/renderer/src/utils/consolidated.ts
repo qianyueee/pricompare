@@ -2,12 +2,17 @@ import { isDataRow, type MasterCell, type MasterRow } from '@engine/index'
 
 /**
  * Consolidated 视图（Zane 2026-12-02）：Tony 的 Consolidated PO 表（新到的 KLA PO 汇总，如 Consolidated_PO20261128KK）
- * 作为总表里的一组行存进来，组名以「Consolidated」开头，格式和别的询价组一样（P/N、Rev、描述、数量、规格，
- * 表里已有的凯维价填在 K 列 SKW）。
+ * 逐行存进总表，格式和别的询价行一样（P/N、Rev、描述、数量、规格，表里已有的凯维价填在 K 列 SKW）。
+ * 批次（B 列）写各自的 PO 号（Zane：「这页询价批次就按照po号就ok」），AE 列 Comment 2 写来自哪张表
+ * （以「Consolidated」开头，如 Consolidated PO20261128KK），靠它认出这些行。
+ * 早先整张表用一个组名（B 列以 Consolidated 开头）的写法也认。
  *
- * 批次下拉在「全部批次」下面列出这些组；选中后只看这张表里的零件：
- * 每个零件先是 Consolidated 组自己的行（黄底），后面跟着同一 P/N 在各批询价里的行（新的在前）。
+ * 批次下拉在「全部批次」下面列出这些表；选中后只看这张表里的零件，按表里的顺序（也就是 PO 顺序）：
+ * 每一行（黄底）后面跟着这个 P/N 在各批询价里的行（新的在前；同一 P/N 只在第一次出现时跟一次）。
  */
+
+/** 记来自哪张 Consolidated 表的列：AE Comment 2 */
+export const CONS_SOURCE_COL = 30
 
 /** 批次下拉里 Consolidated 视图的值前缀（和普通批次名区分开） */
 export const CONS_PREFIX = 'cons:'
@@ -15,6 +20,26 @@ export const CONS_PREFIX = 'cons:'
 /** 组名是 Consolidated 表（不分大小写，Consolidated 后面可接空格、下划线或直接接字） */
 export function isConsolidatedBatch(batch: string): boolean {
   return /^consolidated/i.test(batch.trim())
+}
+
+/** 这一行来自哪张 Consolidated 表（B 列或 AE 列以 Consolidated 开头）；不是就 null */
+export function consTableOf(row: MasterRow): string | null {
+  const batch = String(row.cells[1] ?? '').trim()
+  if (isConsolidatedBatch(batch)) return batch
+  const source = String(row.cells[CONS_SOURCE_COL] ?? '').trim()
+  return isConsolidatedBatch(source) ? source : null
+}
+
+/** 总表里有的 Consolidated 表，新的在前（按最后一行的位置） */
+export function consTables(rows: readonly MasterRow[]): string[] {
+  const seen = new Set<string>()
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!
+    if (!isDataRow(row)) continue
+    const t = consTableOf(row)
+    if (t) seen.add(t)
+  }
+  return [...seen]
 }
 
 export function consFilterValue(batch: string): string {
@@ -55,25 +80,30 @@ export interface ConsolidatedView {
 }
 
 /**
- * 按 Consolidated 组排出视图：按组里的行序走，每个零件先放组里这个 P/N 的全部行，再放别的批次里同 P/N 的行
- * （原表靠下 = 较新的在前）。keep 是搜索条件：不满足的行不显示（组里的行和询价行一样按格子内容筛）。
+ * 按 Consolidated 表排出视图：按表里的行序（PO 顺序）走，每行后面放别的批次里同 P/N 的行
+ * （原表靠下 = 较新的在前；同一 P/N 在表里出现几次，询价行只跟在第一次后面）。
+ * keep 是搜索条件：不满足的行不显示（表里的行和询价行一样按格子内容筛）。
  */
 export function consolidatedView(
   rows: readonly MasterRow[],
-  batch: string,
+  table: string,
   keep: (row: MasterRow) => boolean = () => true,
 ): ConsolidatedView {
-  const name = batch.trim()
+  const name = table.trim()
   const own: number[] = []
+  const ownSet = new Set<number>()
   const others = new Map<string, number[]>()
   rows.forEach((row, i) => {
     if (!isDataRow(row)) return
-    if (String(row.cells[1] ?? '').trim() === name) own.push(i)
+    if (consTableOf(row) === name) {
+      own.push(i)
+      ownSet.add(i)
+    }
   })
   const pns = new Set(own.map((i) => normPn(rows[i]!.cells[3])).filter(Boolean))
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i]!
-    if (!isDataRow(row) || String(row.cells[1] ?? '').trim() === name) continue
+    if (!isDataRow(row) || ownSet.has(i)) continue
     const pn = normPn(row.cells[3])
     if (!pn || !pns.has(pn)) continue
     const list = others.get(pn)
@@ -88,17 +118,16 @@ export function consolidatedView(
   }
   let parts = 0
   for (const i of own) {
+    push(i)
     const pn = normPn(rows[i]!.cells[3])
     if (!pn) {
       parts += 1
-      push(i)
       continue
     }
     if (done.has(pn)) continue
     done.add(pn)
     parts += 1
-    for (const j of own) if (normPn(rows[j]!.cells[3]) === pn) push(j)
     for (const j of others.get(pn) ?? []) push(j)
   }
-  return { items, poRows: new Set(own), parts, quoted: others.size }
+  return { items, poRows: ownSet, parts, quoted: others.size }
 }
