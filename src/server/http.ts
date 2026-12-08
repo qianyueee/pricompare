@@ -14,8 +14,19 @@ import {
   type AccessKind,
 } from '../shared/serverApi'
 import type { AccessLog } from './access'
-import { describeRequest, identify, passwordGate, PASSWORD_USER, type AuthConfig, type Caller, type Channel } from './auth'
-import { loginPage, makeSession, sessionCookie, verifyPassword } from './password'
+import {
+  describeRequest,
+  identify,
+  identifyByAccess,
+  passwordGate,
+  PASSWORD_USER,
+  type AuthConfig,
+  type Caller,
+  type Channel,
+} from './auth'
+import { AccessVerifier } from './cfAccess'
+import { loginPage, makeSession, notListedPage, sessionCookie, verifyPassword } from './password'
+import { Roster } from './roster'
 import type { DataStore } from './store'
 
 export interface HandlerOptions {
@@ -27,6 +38,10 @@ export interface HandlerOptions {
   sessionKey?: Buffer
   /** 网页访问记录（打开网页、登录、导出）；不给则不记 */
   accessLog?: AccessLog
+  /** Cloudflare Access 凭证核对（测试里换成假的公钥来源）；不给则用真的 Cloudflare 公钥 */
+  accessVerifier?: AccessVerifier
+  /** 人员名单缓存；不给则新建 */
+  roster?: Roster
 }
 
 /** 总表 JSON 一千多行约 1–2 MB；导入时连原始 xlsm 的 base64 一起上来 */
@@ -87,7 +102,10 @@ async function readBody<T>(req: IncomingMessage): Promise<T> {
 }
 
 function sendLogin(res: ServerResponse, status: number, error?: string): void {
-  const html = loginPage(error)
+  sendPage(res, status, loginPage(error))
+}
+
+function sendPage(res: ServerResponse, status: number, html: string): void {
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
@@ -119,6 +137,8 @@ function injectServerMarker(html: string): string {
 export function createHandler(opts: HandlerOptions) {
   const { store } = opts
   const sessionKey = opts.sessionKey ?? randomBytes(32)
+  const accessVerifier = opts.accessVerifier ?? new AccessVerifier()
+  const roster = opts.roster ?? new Roster()
   const sseClients = new Set<ServerResponse>()
   const loginFailures: number[] = []
 
@@ -307,7 +327,14 @@ export function createHandler(opts: HandlerOptions) {
         return void res.end('User-agent: *\nDisallow: /\n')
       }
       const cfg = opts.auth()
-      const caller = identify(req, cfg, sessionKey, channel)
+      // Cloudflare Access 邮箱登录优先：验过签、在名单上就按名单的角色；邮箱不在名单上直接拒绝（不再退回密码）
+      const viaAccess = await identifyByAccess(req, cfg, channel, accessVerifier, roster)
+      if (viaAccess.kind === 'not-listed') {
+        if (req.method === 'GET' && !url.pathname.startsWith('/api/')) record(req, channel, 'login-fail', viaAccess.email, 'not-listed')
+        if (url.pathname.startsWith('/api/') || req.method !== 'GET') throw new HttpError(403, '这个邮箱还没有开通')
+        return sendPage(res, 403, notListedPage(viaAccess.email))
+      }
+      const caller = viaAccess.kind === 'ok' ? viaAccess.caller : identify(req, cfg, sessionKey, channel)
       const gate = passwordGate(req, cfg, channel)
       if (url.pathname === '/login' && gate) return await login(req, res, cfg, caller, channel)
       if (!caller) {

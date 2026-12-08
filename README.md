@@ -133,6 +133,14 @@ node dist-server/cli.mjs --help                           # 全部命令
   连的端口，cloudflared 的 ingress 指向 `http://127.0.0.1:8791`，再把域名加进 `hosts`。这个端口上一律输密码（角色 `passwordRole`），
   不认 Cf-Access-*、Tailscale-* 等请求头；主端口上带 Cloudflare 头的请求一律拒绝（cloudflared 别接到主端口上）。
   网页静态资源发 `cache-control: private`，Cloudflare 不在边缘缓存。
+- 按邮箱登录、按人给权限（Cloudflare Access 邮箱验证码）：在 Cloudflare Zero Trust 里给域名建 Access 应用，
+  再在 `config.json` 里加 `"access": { "team": "<团队名>", "aud": ["<Access 应用的 AUD 标签>"] }` 和
+  `"usersFile": "~/apps/kvs-users.json"`（人员名单，报价页、PO 页、工具页共用，格式见 `src/server/roster.ts`：
+  每人一行 `email`、`name`、`quote`: admin / editor / viewer、`po`: editor / viewer、`tools`: true / false，`disabled: true` 停用）。
+  通道端口上带 `Cf-Access-Jwt-Assertion` 的请求用团队公钥验签（核对签发方、AUD、有效期），邮箱在名单上且开了报价页就按名单的角色
+  （admin、editor 能改总表，viewer 只看），历史和访问记录里记邮箱；邮箱不在名单上出「还没有开通」页（带 Cloudflare 的退出地址，可换邮箱）。
+  没带凭证或凭证无效的请求照旧按密码 cookie 判断，所以 Cloudflare 那边还没开 Access 时部署这个版本不影响现在的密码登录；
+  名单文件和 `config.json` 都是几秒内生效，不用重启。
 
 ## 无显示器环境验证（CI / 容器）
 

@@ -1,6 +1,9 @@
 import type { IncomingMessage } from 'node:http'
+import { homedir } from 'node:os'
 import type { AccessVia, ServerRole } from '../shared/serverApi'
+import { ACCESS_JWT_HEADER, normalizeAccess, type AccessSettings, type AccessVerifier } from './cfAccess'
 import { checkSession, readCookie, SESSION_COOKIE } from './password'
+import { quoteServerRole, type Roster } from './roster'
 
 /**
  * 角色配置（数据目录下 config.json）：
@@ -9,6 +12,8 @@ import { checkSession, readCookie, SESSION_COOKIE } from './password'
  *   hosts：对外访问时允许的域名（Cloudflare 通道的域名如 quote.kvstek.com、本机的 xxx.ts.net 名）；不在这里一律拒绝
  *   password：经公网（Cloudflare 通道、Tailscale Funnel）进来、又不在名单上的人输的密码，存哈希（node cli.mjs hash-password 生成）；空 = 不开密码登录
  *   passwordRole：密码登录的角色，默认 viewer
+ *   access：Cloudflare Access 邮箱登录 { team: 团队名, aud: [Access 应用的 AUD 标签] }；配了才认 Cf-Access-Jwt-Assertion
+ *   usersFile：人员名单文件（三个网页共用，见 roster.ts），按登录邮箱给角色
  */
 export interface AuthConfig {
   editors: string[]
@@ -17,6 +22,8 @@ export interface AuthConfig {
   hosts: string[]
   password: string
   passwordRole: ServerRole
+  access: AccessSettings | null
+  usersFile: string
 }
 
 export const DEFAULT_AUTH: AuthConfig = {
@@ -26,6 +33,8 @@ export const DEFAULT_AUTH: AuthConfig = {
   hosts: [],
   password: '',
   passwordRole: 'viewer',
+  access: null,
+  usersFile: '',
 }
 
 /** 密码登录的人在历史记录里的名字 */
@@ -96,7 +105,7 @@ function byPassword(req: IncomingMessage, cfg: AuthConfig, sessionKey?: Buffer):
 /**
  * 判定来访者。服务只监听 127.0.0.1，外部请求只能经 cloudflared 或 Tailscale 进来：
  * - Cloudflare 通道端口（域名必须在 hosts 里）→ 带有效的密码 cookie 才放行（角色 passwordRole），否则拒绝；
- *   Cloudflare 那边没做登录，Cf-Access-* 之类的头不可信，一概不认；
+ *   这里不看 Cf-Access-* 头：Cloudflare Access 邮箱登录另由 identifyByAccess 验签后按人员名单判断（http.ts 里先于这里）；
  * - 主端口上带 Cloudflare 的头 → 拒绝（见 viaCloudflare）；
  * - 经 Tailscale（域名必须在 hosts 里）：
  *   - Serve（只在 tailnet 内）：tailscaled 先删掉客户端自带的 Tailscale-* 头，再填上登录名 → 登录名在名单上就按名单给角色；
@@ -116,6 +125,33 @@ export function identify(req: IncomingMessage, cfg: AuthConfig, sessionKey?: Buf
   }
   if (host !== 'localhost' && host !== '127.0.0.1' && host !== '::1') return null
   return { user: 'local', role: cfg.localRole }
+}
+
+/**
+ * Cloudflare Access 邮箱登录的结果：
+ *   none：没配 access、不是通道端口、或者请求没带（有效的）Cloudflare 凭证 → 照旧按密码 cookie 判断；
+ *   ok：凭证有效、邮箱在名单上且开了报价页 → 按名单的角色；
+ *   not-listed：凭证有效，但邮箱不在名单上（或没开报价页、被停用）→ 拒绝，告诉他找管理员。
+ * 只有 cloudflared 连的通道端口认这个头：主端口上带 Cloudflare 头的请求在 identify 里已经一律拒绝。
+ */
+export type AccessResult = { kind: 'none' } | { kind: 'ok'; caller: Caller } | { kind: 'not-listed'; email: string }
+
+export async function identifyByAccess(
+  req: IncomingMessage,
+  cfg: AuthConfig,
+  channel: Channel,
+  verifier: AccessVerifier,
+  roster: Roster,
+): Promise<AccessResult> {
+  const none: AccessResult = { kind: 'none' }
+  if (channel !== 'tunnel' || !cfg.access || !LOOPBACK.has(req.socket.remoteAddress ?? '') || !hostListed(req, cfg)) return none
+  const token = header(req, ACCESS_JWT_HEADER)
+  if (!token) return none
+  const email = await verifier.verify(token, cfg.access)
+  if (!email) return none
+  const user = roster.lookup(cfg.usersFile, email)
+  if (!user?.quote) return { kind: 'not-listed', email }
+  return { kind: 'ok', caller: { user: email, role: quoteServerRole(user.quote) } }
 }
 
 /** 访问记录用：请求从哪个入口进来、访客 IP 等（只用来记录，不用来判权限） */
@@ -156,5 +192,7 @@ export function normalizeAuth(raw: unknown): AuthConfig {
     hosts: list(o.hosts),
     password: typeof o.password === 'string' ? o.password : '',
     passwordRole: o.passwordRole === 'editor' ? 'editor' : 'viewer',
+    access: normalizeAccess(o.access),
+    usersFile: typeof o.usersFile === 'string' ? o.usersFile.trim().replace(/^~(?=\/)/, homedir()) : '',
   }
 }

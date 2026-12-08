@@ -562,8 +562,9 @@ function renderHeader() {
   $('logout').hidden = !m.can_logout;
   $('add').hidden = !m.can_edit;
   $('inv-start').hidden = !m.can_edit || !m.invoice;
-  $('edit').hidden = !!m.can_edit;
-  $('edit-off').hidden = !m.can_edit || !!m.edit_local;
+  // 邮箱登录的人权限按名单：不出「编辑」（输编辑密码）和「退出编辑」
+  $('edit').hidden = !!m.can_edit || !!m.via_access;
+  $('edit-off').hidden = !m.can_edit || !!m.edit_local || !!m.via_access;
   const warn = [m.edit_error, m.mail_error, m.auto && m.auto.error];
   const synced = m.mail_synced_at ? Date.parse(m.mail_synced_at) : NaN;
   if (synced && Date.now() - synced > MAIL_STALE_HOURS * 3600e3) {
@@ -593,6 +594,8 @@ async function load() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const doc = await r.json();
     state.meta = doc.meta || {};
+    // 邮箱登录：「你的名字」用人员名单上的名字
+    if (state.meta.via_access && state.meta.me) state.me = state.meta.me;
     state.orders = (doc.orders || []).filter((o) => o && o.po);
     for (const o of state.orders) o._u = classify(o);
     state.loadedAt = Date.now();

@@ -93,3 +93,41 @@ export function loginPage(error = ''): string {
 </html>
 `
 }
+
+const escapeHtml = (s: string) => s.replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
+/**
+ * 邮箱已经通过 Cloudflare 验证、但不在人员名单上（或这个网页没给他开）时出的页面。
+ * 「换个邮箱」走 Cloudflare Access 的退出地址，退出后重新输邮箱。
+ */
+export function notListedPage(email: string): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>询价比价系统</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f6f8; color: #1f2329; }
+  main { background: #fff; padding: 32px 28px; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,.08);
+    width: min(360px, calc(100vw - 32px)); box-sizing: border-box; }
+  h1 { font-size: 18px; margin: 0 0 16px; }
+  p { font-size: 15px; line-height: 1.6; margin: 0 0 12px; word-break: break-all; }
+  a { color: #3370ff; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1b1c1f; color: #e8e9eb; }
+    main { background: #26272b; box-shadow: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>询价比价系统</h1>
+  <p>邮箱 <b>${escapeHtml(email)}</b> 还没有开通这个网页。</p>
+  <p>请联系管理员开通，或者 <a href="/cdn-cgi/access/logout">换个邮箱登录</a>。</p>
+</main>
+</body>
+</html>
+`
+}

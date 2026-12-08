@@ -20,6 +20,9 @@
 - 自动判断「已发单」「已发货」（autoflags.py）：从 zill@ 发给供应商的信（data/mail_index.json）和 shipping@ 的出货单据
   （data/auto.json 里配的 shippingdocs-mail orders.json）看出来，只作提示（每个 PO 的 "auto"），不改人填的任何字段。
 - 访问记录：data/access/YYYY-MM.jsonl（打开页面、登录成功/失败、编辑登录）。
+- 邮箱登录（Cloudflare Access，见 cf_access.py）：pricompare 的 config.json 里配了 access 和 usersFile 后，
+  经 Cloudflare 来、带有效 Cf-Access-Jwt-Assertion 的人按人员名单的 po 权限：editor 直接能改（不用编辑密码），
+  viewer 只看，名单上没开 PO 页的出「还没有开通」。没带凭证的照旧走密码。
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import autoflags
+import cf_access
 import edits
 import invoice
 import invoice_xlsx
@@ -140,6 +144,8 @@ class App:
         self.purchases = purchase.PurchaseStore(data)
         self.auto = autoflags.Source(data)
         self.fails: list[float] = []
+        self.verifier = cf_access.AccessVerifier()
+        self.roster = cf_access.Roster()
 
     def _session_key(self) -> bytes:
         p = self.data / "session.key"
@@ -152,14 +158,29 @@ class App:
             raise SystemExit(f"{p} 太短，删掉它重启会自动重建（所有人要重新登录）")
         return key
 
-    def password_hash(self) -> str:
-        """每次都重新读：报价页换密码后这里立刻生效。读不到就当没配密码（公网一律进不来）。"""
+    def _shared_config(self) -> dict:
         try:
             cfg = json.loads(self.password_from.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return ""
-        pw = cfg.get("password") if isinstance(cfg, dict) else None
+            return {}
+        return cfg if isinstance(cfg, dict) else {}
+
+    def password_hash(self) -> str:
+        """每次都重新读：报价页换密码后这里立刻生效。读不到就当没配密码（公网一律进不来）。"""
+        pw = self._shared_config().get("password")
         return pw if isinstance(pw, str) else ""
+
+    def access_login(self, token: str) -> dict | None:
+        """Cloudflare Access 凭证 → 名单上的人（po 为 None = 没开 PO 页）；没配邮箱登录、凭证无效 → None。"""
+        cfg = self._shared_config()
+        settings = cf_access.normalize_access(cfg.get("access"))
+        if not settings or not token:
+            return None
+        email = self.verifier.verify(token, settings)
+        if not email:
+            return None
+        users_file = cfg.get("usersFile") if isinstance(cfg.get("usersFile"), str) else ""
+        return self.roster.lookup(users_file, email) or {"email": email, "name": "", "po": None}
 
     # 全站登录失败限速
     def locked_out(self) -> bool:
@@ -459,6 +480,9 @@ class App:
             "country": req.header("cf-ipcountry"),
             "ua": req.header("user-agent")[:300],
         }
+        w = req.who() if req.public else None
+        if w is not None:
+            rec["user"] = w["email"]
         d = self.data / "access"
         try:
             d.mkdir(exist_ok=True)
@@ -469,6 +493,23 @@ class App:
 
 
 # ---------------------------------------------------------------- 登录页（服务自己出，不依赖 static/）
+
+def not_listed_page(email: str) -> str:
+    """邮箱过了 Cloudflare 验证、但名单上没开 PO 页时出的页面；「换个邮箱」走 Cloudflare Access 的退出地址。"""
+    return f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PO 跟单</title>
+<style>
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f6f8;color:#1f2329}}
+main{{background:#fff;padding:32px 28px;border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,.08);width:min(360px,calc(100vw - 32px));box-sizing:border-box}}
+h1{{font-size:18px;margin:0 0 16px}} p{{font-size:15px;line-height:1.6;margin:0 0 12px;word-break:break-all}} a{{color:#3370ff}}
+</style></head><body><main>
+<h1>PO 跟单</h1>
+<p>邮箱 <b>{html.escape(email)}</b> 还没有开通这个网页。</p>
+<p>请联系管理员开通，或者 <a href="/cdn-cgi/access/logout">换个邮箱登录</a>。</p>
+</main></body></html>
+"""
+
 
 def login_page(error: str = "") -> str:
     msg = f'<p class="err">{html.escape(error)}</p>' if error else ""
@@ -543,15 +584,29 @@ class Handler(BaseHTTPRequestHandler):
                 token = v
         return token
 
+    def who(self) -> dict | None:
+        """经 Cloudflare 邮箱登录进来的人（每个请求算一次；同一连接上的下一个请求在 do_GET/do_POST 开头清掉）。"""
+        if getattr(self, "_who_line", None) != self.requestline:
+            self._who_line = self.requestline
+            token = self.header(cf_access.JWT_HEADER)
+            self._who = self.app.access_login(token) if self.public and token and self.host in self.app.hosts else None
+        return self._who
+
     def authed(self) -> bool:
         if not self.public:
             return True
+        w = self.who()
+        if w is not None:
+            return bool(w.get("po"))
         return check_session(self.cookie(COOKIE), self.app.key, self.app.password_hash())
 
     def editor(self) -> bool:
-        """能在网页上改东西：本机直接访问，或者输过编辑密码（po_edit cookie）。"""
+        """能在网页上改东西：本机直接访问，名单上 po 是 editor 的人，或者输过编辑密码（po_edit cookie）。"""
         if not self.public:
             return True
+        w = self.who()
+        if w is not None:
+            return w.get("po") == "editor"
         return self.authed() and check_session(self.cookie(EDIT_COOKIE), self.app.key, self.app.edit_hash())
 
     def send(self, status: int, body: bytes | str, ctype: str = "text/html; charset=utf-8",
@@ -600,6 +655,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.public and self.header("x-forwarded-proto").lower() == "http":
             self.redirect(f"https://{self.host}{self.path}", 308)
             return False
+        w = self.who()
+        if w is not None and not w.get("po"):
+            self.app.log_access("access_not_listed", self)
+            if urlsplit(self.path).path.startswith("/api/") or self.command == "POST":
+                self.json_reply(403, {"error": "这个邮箱还没有开通 PO 页"})
+            else:
+                self.send(403, not_listed_page(w["email"]))
+            return False
         return True
 
     # ---- 方法
@@ -607,6 +670,7 @@ class Handler(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
+        self._who_line = None
         path = urlsplit(self.path).path
         if path == "/healthz":
             return self.send(200, "ok", "text/plain; charset=utf-8")
@@ -635,6 +699,10 @@ class Handler(BaseHTTPRequestHandler):
             doc["meta"]["can_edit"] = self.editor()
             doc["meta"]["edit_ready"] = bool(self.app.edit_hash())
             doc["meta"]["edit_local"] = not self.public
+            w = self.who()
+            if w is not None:  # 邮箱登录：权限按名单，不用编辑密码；「你的名字」默认填名单上的名字
+                doc["meta"]["via_access"] = True
+                doc["meta"]["me"] = w.get("name") or w["email"]
             if doc["meta"]["can_edit"]:
                 self.app.invoice_extras(doc)
             body = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
@@ -681,6 +749,7 @@ class Handler(BaseHTTPRequestHandler):
                          {"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"})
 
     def do_POST(self):
+        self._who_line = None
         path = urlsplit(self.path).path
         if not self.gate():
             return
@@ -716,7 +785,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send(status, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8", headers)
 
     def logout(self) -> None:
-        self.redirect("/login", headers={"Set-Cookie": [self.cookie_header("", 0), self.cookie_header("", 0, EDIT_COOKIE)]})
+        # 邮箱登录的退出要走 Cloudflare Access 的退出地址，否则下一次请求又带着凭证进来了
+        target = "/cdn-cgi/access/logout" if self.who() is not None else "/login"
+        self.redirect(target, headers={"Set-Cookie": [self.cookie_header("", 0), self.cookie_header("", 0, EDIT_COOKIE)]})
 
     def read_json(self) -> dict | None:
         """网页发来的 JSON；不合规时已经回了错误，返回 None。"""

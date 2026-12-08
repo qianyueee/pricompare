@@ -4,7 +4,7 @@
 
 ```
 po-tracker/
-  po_server.py        网页服务（127.0.0.1:8792），密码登录，读 data/orders.json + mail_orders.json + overrides.json + edits.json
+  po_server.py        网页服务（127.0.0.1:8792），密码 / 邮箱登录（cf_access.py），读 data/orders.json + mail_orders.json + overrides.json + edits.json
   mailsync.py         把每小时邮件同步的 data/mail_orders.json 合进来：只挂邮件、只加新单
   autoflags.py        自动判断「已发单」「已发货」（只作提示，不改人填的字段）
   invoice.py          开 Invoice：费率默认值、检查和算钱、开过的记录（data/invoices.json）
@@ -31,6 +31,10 @@ python3 po_server.py --data ~/apps/po-tracker/data \
 - 密码和报价页同一个：每次登录都重新读 pricompare `config.json` 的 `password`（scrypt 哈希，和 `src/server/password.ts` 同格式）。报价页换密码后，这里马上要用新密码，旧登录全部失效。登录 cookie `po_auth`，30 天，用 `data/session.key` 签名。
 - 带 `cf-*` / `tailscale-*` 头或 Host 不是 localhost 的请求都要登录，且 Host 必须是 `--host` 里的域名；本机直接打开 `http://localhost:8792/` 不用密码。
 - 全站 10 分钟内输错 10 次密码就先停 10 分钟。http 自动转 https（看 `X-Forwarded-Proto`）。
+- 邮箱登录（Cloudflare Access，`cf_access.py`）：pricompare `config.json` 里配了 `access`（团队名 + AUD）和 `usersFile`（人员名单，三个网页共用）后，
+  经 Cloudflare 来、带有效 `Cf-Access-Jwt-Assertion` 的人按名单的 `po` 权限：`editor` 直接能改（不用编辑密码，「你的名字」默认填名单上的名字），
+  `viewer` 只看；名单上没开 PO 页的出「还没有开通」页。验签只用标准库（RSA PKCS#1 v1.5 整段比对），公钥缓存 1 小时。
+  没带凭证或凭证无效的照旧走密码；邮箱登录的人点「退出」走 `/cdn-cgi/access/logout`。访问记录里多记 `user`（邮箱）。
 - Mac 上由 LaunchAgent 常驻：`deploy/local.po-tracker.plist` 放到 `~/Library/LaunchAgents/`，`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.po-tracker.plist`；开机自启，退出后 10 秒自动拉起。改了代码后跑 `deploy/po_tracker_up.sh`（kickstart -k）让新代码生效。
 - hermes 每 10 分钟跑 `deploy/po_tracker_check.sh`：只查 `/healthz`，不重启；连续两次不通才发一条 Telegram，恢复时再发一条。
 - `GET /healthz` 给健康检查用；`GET /api/orders` 返回数据；访问记录写 `data/access/YYYY-MM.jsonl`。
