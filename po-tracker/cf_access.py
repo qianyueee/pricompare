@@ -6,6 +6,7 @@
 - 人员名单：报价页、PO 页、工具页共用一个 JSON（pricompare config.json 的 usersFile 指过去），按邮箱给每个网页的权限：
   {"users": [{"email": "...", "name": "Tony", "quote": "viewer", "po": "viewer", "tools": false}, ...]}
   po：editor / viewer / 空 = 不开；tools：true / false；disabled: true 一律拒绝。
+  email 写成 "*@kvstek.com" = 这个后缀下没单独列出的人都按这一行（单独列出的人以自己那行为准）。
 - 配置（access、usersFile）也在 pricompare 的 config.json 里：{"access": {"team": "kvs", "aud": ["..."]}, "usersFile": "~/apps/kvs-users.json"}
 
 工具页（~/apps/pdf-locator-app）放一份同样的文件，规则一致。
@@ -166,10 +167,13 @@ def parse_roster(raw) -> dict[str, dict]:
     out: dict[str, dict] = {}
     users = raw.get("users") if isinstance(raw, dict) else None
     for u in users if isinstance(users, list) else []:
-        if not isinstance(u, dict) or u.get("disabled") is True:
+        if not isinstance(u, dict):
             continue
         email = u.get("email").strip().lower() if isinstance(u.get("email"), str) else ""
-        if "@" not in email:
+        if "@" not in email or email.find("*") > 0 or (email.startswith("*") and not email.startswith("*@")):
+            continue
+        if u.get("disabled") is True:  # 停用的人记成没有任何权限，不会再落到「*@后缀」那一行上
+            out[email] = {"email": email, "name": "", "quote": None, "po": None, "tools": False}
             continue
         out[email] = {
             "email": email,
@@ -179,6 +183,16 @@ def parse_roster(raw) -> dict[str, dict]:
             "tools": u.get("tools") is True,
         }
     return out
+
+
+def find_user(users: dict[str, dict], email: str) -> dict | None:
+    """先找这个邮箱自己那一行，没有再找「*@后缀」那一行。"""
+    e = (email or "").strip().lower()
+    if e in users:
+        return users[e]
+    at = e.rfind("@")
+    d = users.get("*" + e[at:]) if at > 0 else None
+    return {**d, "email": e} if d else None
 
 
 class Roster:
@@ -198,7 +212,7 @@ class Roster:
         with self.lock:
             if path != self.path or self.now() - self.checked >= 2:
                 self._reload(path)
-            return self.users.get(email.lower())
+            return find_user(self.users, email)
 
     def _reload(self, path: str) -> None:
         self.checked = self.now()

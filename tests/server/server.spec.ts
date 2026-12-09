@@ -324,13 +324,26 @@ describe('pricompare 服务', () => {
     // 域名不在 hosts 里也不认
     expect((await via('GET', '/api/session', { ...as('zane@example.com'), host: 'other.example.com' })).status).toBe(403)
 
-    // 名单改了几秒内生效（缓存按文件修改时间）
-    await writeFile(usersFile, JSON.stringify({ users: [{ email: 'tony@example.com', quote: 'editor' }] }))
+    // 名单改了几秒内生效（缓存按文件修改时间）；「*@后缀」给没单独列出的人默认权限
+    await writeFile(
+      usersFile,
+      JSON.stringify({
+        users: [
+          { email: 'tony@example.com', quote: 'editor' },
+          { email: '*@staff.example.com', quote: 'viewer' },
+          { email: 'boss@staff.example.com', quote: 'admin' },
+          { email: 'gone@staff.example.com', disabled: true },
+        ],
+      }),
+    )
     const later = new Date(Date.now() + 5_000)
     await (await import('node:fs/promises')).utimes(usersFile, later, later)
     await new Promise((r) => setTimeout(r, 2_100))
     expect((await via('GET', '/api/session', as('tony@example.com'))).body).toMatchObject({ role: 'editor' })
     expect((await via('GET', '/api/session', as('zane@example.com'))).status).toBe(403)
+    expect((await via('GET', '/api/session', as('anyone@staff.example.com'))).body).toMatchObject({ user: 'anyone@staff.example.com', role: 'viewer' })
+    expect((await via('GET', '/api/session', as('boss@staff.example.com'))).body).toMatchObject({ role: 'editor' })
+    expect((await via('GET', '/api/session', as('gone@staff.example.com'))).status).toBe(403)
   })
 
   it('经 Tailscale Serve：域名列在 hosts、登录名在名单上才放行；Funnel 公网请求拒绝', async () => {

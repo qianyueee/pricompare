@@ -173,8 +173,22 @@ class VerifierTest(unittest.TestCase):
             self.assertTrue(r.lookup(str(f), "ZANE@example.com")["tools"])
             self.assertEqual(r.lookup(str(f), "tony@example.com")["po"], "viewer")
             self.assertFalse(r.lookup(str(f), "tony@example.com")["tools"])
-            self.assertIsNone(r.lookup(str(f), "gone@example.com"))
+            self.assertIsNone(r.lookup(str(f), "gone@example.com")["po"])  # 停用 = 没有任何权限
             self.assertIsNone(r.lookup("", "zane@example.com"))
+            self.assertIsNone(r.lookup(str(f), "someone@example.com"))
+            # 「*@后缀」：没单独列出的人按这一行；单独列出的、停用的以自己那行为准
+            f.write_text(json.dumps({"users": [
+                {"email": "*@example.com", "quote": "viewer", "po": "viewer", "tools": True},
+                {"email": "zane@example.com", "name": "Zane", "quote": "admin", "po": "editor", "tools": True},
+                {"email": "gone@example.com", "disabled": True},
+                {"email": "x*@example.com", "po": "editor"},
+            ]}), encoding="utf-8")
+            os.utime(f, (time.time() + 5, time.time() + 5))
+            r = cf_access.Roster()
+            self.assertEqual(r.lookup(str(f), "Someone@Example.com"), {"email": "someone@example.com", "name": "", "quote": "viewer", "po": "viewer", "tools": True})
+            self.assertEqual(r.lookup(str(f), "zane@example.com")["po"], "editor")
+            self.assertIsNone(r.lookup(str(f), "gone@example.com")["po"])
+            self.assertIsNone(r.lookup(str(f), "a@other.com"))
         finally:
             shutil.rmtree(tmp)
 
