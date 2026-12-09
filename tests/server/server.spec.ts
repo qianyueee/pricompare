@@ -6,12 +6,16 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { KK_COL_COUNT, type MasterCell, type MasterData, type MasterOp } from '@engine/index'
 import { AccessLog } from '../../src/server/access'
+import { AccessVerifier } from '../../src/server/cfAccess'
 import { DEFAULT_AUTH, type AuthConfig } from '../../src/server/auth'
 import { createHandler } from '../../src/server/http'
 import { hashPassword } from '../../src/server/password'
 import { DataStore } from '../../src/server/store'
 import type { OpsSince, PostOpResponse, VersionEvent, VisitsReport } from '@shared/serverApi'
 import { makeQuote } from '../fixtures/rows'
+import { AUD, TEAM, certs, makeJwt, makeKey } from './accessJwt'
+
+const accessKey = makeKey('kid-test')
 
 function row(vals: Record<number, MasterCell>) {
   const cells = Array.from({ length: KK_COL_COUNT }, () => null as MasterCell)
@@ -45,7 +49,13 @@ async function start() {
   await writeFile(join(web, 'index.html'), '<html><head><title>t</title></head><body></body></html>')
   await writeFile(join(web, 'assets', 'a.js'), 'console.log(1)')
   accessLog = new AccessLog(join(dir, 'data', 'access'))
-  const h = createHandler({ store, auth: () => auth, staticDir: web, accessLog })
+  const h = createHandler({
+    store,
+    auth: () => auth,
+    staticDir: web,
+    accessLog,
+    accessVerifier: new AccessVerifier(async () => certs(accessKey)),
+  })
   closeHandler = h.close
   server = createServer((req, res) => void h.handler(req, res))
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -251,6 +261,89 @@ describe('pricompare 服务', () => {
     // 同一个 cookie 换个没列的域名不认
     expect((await via('GET', '/api/master', undefined, { ...me, host: 'other.example.com' })).status).toBe(403)
     expect(store.getVersion()).toBe(1)
+  })
+
+  it('Cloudflare Access 邮箱登录：验过签、在名单上按名单的角色；不在名单上拒绝；主端口不认', async () => {
+    const domain = 'quote.example.com'
+    const usersFile = join(dir, 'users.json')
+    await writeFile(
+      usersFile,
+      JSON.stringify({
+        users: [
+          { email: 'Zane@Example.com', name: 'Zane', quote: 'admin', po: 'editor', tools: true },
+          { email: 'tony@example.com', name: 'Tony', quote: 'viewer', po: 'viewer', tools: false },
+          { email: 'po-only@example.com', name: '只看 PO', po: 'viewer' },
+          { email: 'gone@example.com', quote: 'editor', disabled: true },
+        ],
+      }),
+    )
+    auth = { ...auth, hosts: [domain], password: await hashPassword('KVS_test1'), access: { team: TEAM, aud: [AUD] }, usersFile }
+    const cf = { host: domain, 'cf-ray': 'x', 'cf-connecting-ip': '203.0.113.9' }
+    const as = (email: string, claims = {}) => ({ ...cf, 'cf-access-jwt-assertion': makeJwt(accessKey, { email, ...claims }) })
+    const via = (method: string, path: string, headers: Record<string, string>, body?: unknown) =>
+      call(method, path, body, { origin: `https://${domain}`, ...headers }, 'tunnel')
+
+    expect((await via('GET', '/api/session', as('zane@example.com'))).body).toMatchObject({ user: 'zane@example.com', role: 'editor' })
+    expect((await via('GET', '/api/session', as('tony@example.com'))).body).toMatchObject({ user: 'tony@example.com', role: 'viewer' })
+    const del = (h: Record<string, string>, id: string) =>
+      via('POST', '/api/ops', h, { baseVersion: 1, opId: id, op: { kind: 'setCells', cells: [{ row: 0, col: 9, value: 120 }] } })
+    expect((await del(as('tony@example.com'), 't1')).status).toBe(403)
+    const edit = await del(as('zane@example.com'), 'z1')
+    expect(edit.status).toBe(200)
+    expect(store.getVersion()).toBe(2)
+    expect((await store.history(1))[0]).toMatchObject({ user: 'zane@example.com' })
+    // 页面也直接进，不出密码页
+    const page = await via('GET', '/', as('tony@example.com'))
+    expect(page.status).toBe(200)
+    expect(page.text).not.toContain('action="/login"')
+
+    // 不在名单上、名单上但没开报价页、已停用：一律拒绝，页面告诉他找管理员；带着旧密码 cookie 也不放
+    for (const email of ['stranger@example.com', 'po-only@example.com', 'gone@example.com']) {
+      const r = await via('GET', '/', as(email))
+      expect(r.status).toBe(403)
+      expect(r.text).toContain('还没有开通')
+      expect(r.text).toContain('/cdn-cgi/access/logout')
+      expect((await via('GET', '/api/master', as(email))).status).toBe(403)
+    }
+    const ok = await via('POST', '/login', { ...cf, 'content-type': 'application/x-www-form-urlencoded', 'x-pri-client': '' }, 'password=KVS_test1')
+    const cookie = String(ok.headers['set-cookie']).split(';')[0]!
+    expect((await via('GET', '/api/master', { ...as('stranger@example.com'), cookie })).status).toBe(403)
+    // 邮箱里的 HTML 不会被当成标签
+    expect((await via('GET', '/', as('<b>x</b>@example.com'))).text).not.toContain('<b>x</b>')
+
+    // 凭证无效（过期、AUD 不对、乱写）：当作没登录 Cloudflare，照旧走密码
+    const now = Math.floor(Date.now() / 1000)
+    expect((await via('GET', '/api/master', as('zane@example.com', { exp: now - 600 }))).status).toBe(401)
+    expect((await via('GET', '/api/master', as('zane@example.com', { aud: ['x'] }))).status).toBe(401)
+    expect((await via('GET', '/api/master', { ...cf, 'cf-access-jwt-assertion': 'junk' })).status).toBe(401)
+    expect((await via('GET', '/api/session', { ...cf, cookie })).body).toMatchObject({ user: '密码登录', role: 'viewer' })
+
+    // 主端口（Funnel / 本机）上带 Access 凭证：照旧一律拒绝
+    expect((await call('GET', '/api/session', undefined, as('zane@example.com'))).status).toBe(403)
+    expect((await call('GET', '/api/session', undefined, { 'cf-access-jwt-assertion': makeJwt(accessKey, { email: 'zane@example.com' }) })).status).toBe(403)
+    // 域名不在 hosts 里也不认
+    expect((await via('GET', '/api/session', { ...as('zane@example.com'), host: 'other.example.com' })).status).toBe(403)
+
+    // 名单改了几秒内生效（缓存按文件修改时间）；「*@后缀」给没单独列出的人默认权限
+    await writeFile(
+      usersFile,
+      JSON.stringify({
+        users: [
+          { email: 'tony@example.com', quote: 'editor' },
+          { email: '*@staff.example.com', quote: 'viewer' },
+          { email: 'boss@staff.example.com', quote: 'admin' },
+          { email: 'gone@staff.example.com', disabled: true },
+        ],
+      }),
+    )
+    const later = new Date(Date.now() + 5_000)
+    await (await import('node:fs/promises')).utimes(usersFile, later, later)
+    await new Promise((r) => setTimeout(r, 2_100))
+    expect((await via('GET', '/api/session', as('tony@example.com'))).body).toMatchObject({ role: 'editor' })
+    expect((await via('GET', '/api/session', as('zane@example.com'))).status).toBe(403)
+    expect((await via('GET', '/api/session', as('anyone@staff.example.com'))).body).toMatchObject({ user: 'anyone@staff.example.com', role: 'viewer' })
+    expect((await via('GET', '/api/session', as('boss@staff.example.com'))).body).toMatchObject({ role: 'editor' })
+    expect((await via('GET', '/api/session', as('gone@staff.example.com'))).status).toBe(403)
   })
 
   it('经 Tailscale Serve：域名列在 hosts、登录名在名单上才放行；Funnel 公网请求拒绝', async () => {
