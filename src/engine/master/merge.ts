@@ -2,6 +2,7 @@ import { formatLeadTime } from '../normalize/leadtime'
 import { cleanAmountString } from './clean'
 import { KK_COL, KK_VENDOR_COLS } from '../export/kkLayout'
 import { isPlaceholderRow, KK_COL_COUNT, withCells, type MasterCell, type MasterData, type MasterRow, type MasterRowOrigin } from './model'
+import { isKitTotalRow } from './kitSpec'
 import { nextQuoteEach } from './quoteEach'
 import { kzQuoteNo, normalizeReceivedDate, todayYmd } from './quoteNo'
 import type { QuoteRow } from '../types'
@@ -74,9 +75,13 @@ export interface MergePlan {
 const normPn = (v: MasterCell | string): string => String(v ?? '').trim().toUpperCase()
 /** 料号去掉版本后缀（华臣有时写成 1330723-000_AA）。只用来比预建行：预建行的料号是干净的，报价写法不一 */
 const basePn = (v: MasterCell | string): string => normPn(v).replace(/^(\d{7}-\d{3})[_\s]+(?:REV\.?\s*)?[A-Z]{1,2}$/, '$1')
-/** 这行是不是这个料号：预建行忽略版本后缀，其他行照旧整串比 */
+/** 这行是不是这个料号：预建行忽略版本后缀，其他行照旧整串比；套件合计行是算出来的，报价从不落在上面 */
 const pnMatch = (row: MasterRow, pn: string): boolean =>
-  row.origin === 'intake' ? basePn(row.cells[KK_COL.pn]) === basePn(pn) : normPn(row.cells[KK_COL.pn]) === normPn(pn)
+  isKitTotalRow(row)
+    ? false
+    : row.origin === 'intake'
+      ? basePn(row.cells[KK_COL.pn]) === basePn(pn)
+      : normPn(row.cells[KK_COL.pn]) === normPn(pn)
 
 /**
  * 从报价内容猜汇总批次名（B 列）：
@@ -459,7 +464,7 @@ export function planMerge(master: MasterData, quotes: QuoteRow[], opts: MergeOpt
     if (a.kind !== 'append') continue
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i]!
-      if (isPlaceholderRow(row) || rowBatchEq(row)) continue
+      if (isPlaceholderRow(row) || rowBatchEq(row) || isKitTotalRow(row)) continue
       if (normPn(row.cells[KK_COL.pn]) !== normPn(a.quote.pn)) continue
       if (!numEq(row.cells[KK_COL.qty] ?? null, a.quote.qty)) continue
       if (!KK_VENDOR_COLS.some(({ col }) => !isFillableCell(row.cells[col]))) continue

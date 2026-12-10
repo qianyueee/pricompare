@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { KK_COL, KK_VENDOR_COLS, colLetter, isKkVendorCol } from '@engine/index'
+import { KK_COL, KK_VENDOR_COLS, colLetter, isKitTotalRow, isKkVendorCol } from '@engine/index'
 import type { MasterRow } from '@engine/index'
 import { api } from '../api'
 import { useSession } from '../store/session'
@@ -222,13 +222,16 @@ const MasterRowView = memo(function MasterRowView({
   const prices = VENDOR_SLOTS.map((c) => parsePriceNum(row.cells[c] ?? null))
   const valid = prices.filter((p): p is number => p !== null)
   const min = valid.length >= 2 ? Math.min(...valid) : null
+  // 套件合计行（AE 列以「KIT合计」开头）：浅紫底、加粗，价格是按本组零件行自动加出来的
+  const kit = isKitTotalRow(row)
 
   return (
     <tr
       data-testid="master-row"
       style={{ height: ROW_H }}
       data-marked={marked ? '' : undefined}
-      className={`group ${selected ? 'bg-blue-100/70' : marked ? 'bg-amber-100/70' : 'hover:bg-blue-50/40'}`}
+      data-kit={kit ? '' : undefined}
+      className={`group ${selected ? 'bg-blue-100/70' : marked ? 'bg-amber-100/70' : kit ? 'bg-violet-50 font-semibold text-violet-900' : 'hover:bg-blue-50/40'}`}
     >
       {row.cells.map((v, c) => {
         if (hiddenCols.has(c)) return null
@@ -246,6 +249,8 @@ const MasterRowView = memo(function MasterRowView({
             title={
               c === 0
                 ? '点击选中本行；按住拖动可多选（用于比价/复制/删除）'
+                : kit && c !== KK_COL.name && c !== KK_COL.comment2
+                  ? `套件合计：各零件单价 × 每套用量加起来（按本组零件行自动算，零件报价变了跟着变；「缺N项」= 这家有 N 个零件没报数字价）。组成见 AE 列。${cellText(v) ? `\n${cellText(v)}` : ''}`
                 : c === KK_COL.name && batchNote !== undefined
                   ? `PO ${cellText(v)} · 询价批次 ${batchNote}（双击显示整批）`
                   : c === KK_COL.name && cellText(v)
@@ -267,7 +272,9 @@ const MasterRowView = memo(function MasterRowView({
                   ? 'bg-blue-50'
                   : marked
                     ? 'bg-amber-50'
-                    : 'bg-white group-hover:bg-blue-50'
+                    : kit
+                      ? 'bg-violet-50 group-hover:bg-blue-50'
+                      : 'bg-white group-hover:bg-blue-50'
                 : ''
             } ${c === KK_COL.pn ? 'font-mono font-medium' : ''} ${
               isMin ? 'bg-green-100 font-semibold text-green-700' : ''
