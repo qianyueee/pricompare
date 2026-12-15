@@ -34,7 +34,16 @@ body.purchasing .top-actions { display: none; }
 .pur-info td { border: 1px solid var(--line); padding: 6px 8px; vertical-align: top; }
 .pur-info td.k { width: 14%; color: var(--muted); padding-top: 11px; }
 
-.pur-items { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 14px; min-width: 860px; }
+/* 单价用税前价 / 税后价、要不要含税总计那一行、税率 */
+.pur-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 14px; font-size: 13px; }
+.pur-opts label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; white-space: nowrap; }
+.pur-sheet .pur-opts input[type="radio"], .pur-sheet .pur-opts input[type="checkbox"] { width: auto; height: auto; margin: 0; }
+.pur-opts .pur-opt-k { color: var(--muted); }
+.pur-opts .pur-opt-tax { margin-left: 8px; }
+.pur-opts .pur-opt-tax.off { color: var(--muted); cursor: default; }
+.pur-opts .pur-opt-rate { margin-left: auto; color: var(--muted); }
+
+.pur-items { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; min-width: 860px; }
 .pur-items th { font-weight: 600; font-size: 12px; padding: 6px 4px; border: 1px solid var(--line); background: var(--hover); line-height: 1.35; }
 .pur-items th .th-sub { font-weight: 400; color: var(--muted); }
 .pur-items td { border: 1px solid var(--line); padding: 4px; vertical-align: top; }

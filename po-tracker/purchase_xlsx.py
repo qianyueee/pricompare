@@ -4,13 +4,14 @@
 底部需方、供方各只有「盖章」和「日期」，需方日期 = 订单日期，默认盖公章（40 mm）。正文等线，标题和双方名称用宋体
 （Excel 里没法带思源宋体，宋体 Windows 和 Mac 版 Office 都有）。logo、公章图片从 Mac 的 data/assets/ 来，不进仓库。
 小计、合计、含税总计、金额大写都是公式（带算好的值）：在 Excel 里改数量或单价会跟着变；大写用 TEXT 的 [DBNum2]。
+「含税金额（大写）/ 含税总计」那一行按单子的选项（purchase.options）：不要那一行、或者单价用的是税后价时不出。
 """
 from __future__ import annotations
 
 import math
 
 from invoice_xlsx import Sheet, Styles, col, image_size, package
-from purchase import cn_date
+from purchase import cn_date, options
 
 INK = "FF111111"
 SUB = "FF333333"
@@ -142,7 +143,8 @@ def render(doc: dict, cfg: dict, images: dict | None = None) -> bytes:
     # 明细
     cols = [((0, 0), "序号"), ((1, 1), "行号"), ((2, 3), "物料编码\n(P/N)"), ((4, 4), "版本"), ((5, 7), "产品描述 (Description)"),
             ((8, 8), "数量"), ((9, 9), "单价 (RMB)"), ((10, 10), "小计 (RMB)")]
-    items = (r, r + len(doc["lines"]) + 2)
+    show_taxed = options(doc)["show_taxed"]
+    items = (r, r + len(doc["lines"]) + (2 if show_taxed else 1))
     for (c1, c2), text in cols:
         cell(items, r, c1, r, c2, text, size=8, bold=True, h="center", fill=SHADE)
     sh.heights[r] = 32
@@ -170,13 +172,15 @@ def render(doc: dict, cfg: dict, images: dict | None = None) -> bytes:
     cell(items, r, 10, r, 10, doc["total"], f"SUM(K{first}:K{last})", size=10, bold=True, h="right", fmt=MONEY_FMT)
     sh.heights[r] = 30
     r += 1
-    rate = doc["tax_rate"]
-    cell(items, r, 0, r, 2, "含税金额（大写）：", bold=True, h="right", indent=0, open_side="r", **cap)
-    cell(items, r, 3, r, 8, doc["taxed_upper"], upper_formula(f"K{r}"), indent=0, open_side="l", **cap)
-    cell(items, r, 9, r, 9, f"含税总计\n(含{rate}%税)", size=8, bold=True, h="center", fill=SHADE)
-    cell(items, r, 10, r, 10, doc["taxed"], f"ROUND(K{tot}*(1+{rate}/100),2)", size=10, bold=True, h="right", fmt=MONEY_FMT)
-    sh.heights[r] = 36
-    r += 2
+    if show_taxed:
+        rate = doc["tax_rate"]
+        cell(items, r, 0, r, 2, "含税金额（大写）：", bold=True, h="right", indent=0, open_side="r", **cap)
+        cell(items, r, 3, r, 8, doc["taxed_upper"], upper_formula(f"K{r}"), indent=0, open_side="l", **cap)
+        cell(items, r, 9, r, 9, f"含税总计\n(含{rate}%税)", size=8, bold=True, h="center", fill=SHADE)
+        cell(items, r, 10, r, 10, doc["taxed"], f"ROUND(K{tot}*(1+{rate}/100),2)", size=10, bold=True, h="right", fmt=MONEY_FMT)
+        sh.heights[r] = 36
+        r += 1
+    r += 1
     sh.heights[r - 1] = 16
 
     # 条款（不画框，「标题：」粗体）
