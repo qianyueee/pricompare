@@ -349,7 +349,7 @@ class App:
                 o["invoiced"] = marks[o["key"]]
         pcfg = purchase.load_config(self.data)
         plist, pmarks = self.purchases.summary()
-        doc["meta"]["purchase"] = {**{k: pcfg[k] for k in ("buyer", "ship_to", "tax_rate", "tbd")},
+        doc["meta"]["purchase"] = {**{k: pcfg[k] for k in ("buyer", "ship_to", "tax_rate", "tbd", "price_mode", "show_taxed")},
                                    "vendors": self.purchases.vendors(), "list": plist,
                                    "assets": {k: int(p.stat().st_mtime) if (p := self.asset_path(k)) else 0 for k in ASSET_KINDS}}
         for o in doc["orders"]:
@@ -393,7 +393,8 @@ class App:
         doc = max(saved, key=lambda d: (str(d.get("date") or ""), str(d.get("saved_at") or "")))
         incl = {str(ln.get("pn") or "").upper(): ln.get("price_incl") for ln in fresh["lines"] if ln.get("pn")}
         lines = [{**ln, "price_incl": incl.get(str(ln.get("pn") or "").upper())} for ln in doc.get("lines") or []]
-        return {"doc": {**doc, "lines": lines, "seller_short": fresh["seller_short"], "po_amount": fresh["po_amount"]}, "saved": True}
+        return {"doc": {**doc, **purchase.options(doc, cfg), "lines": lines, "seller_short": fresh["seller_short"],
+                        "po_amount": fresh["po_amount"]}, "saved": True}
 
     def save_purchase(self, by: str, payload) -> dict:
         by = edits.clean_name(by)
@@ -409,7 +410,7 @@ class App:
             at = edits.now_iso()
             saved[doc["no"]] = {**doc, "seller_short": short, "saved_at": at, "saved_by": by}
             self.purchases.save(saved)
-            self.purchases.remember_vendor(doc["seller"], short)
+            self.purchases.remember_vendor(doc["seller"], short, {k: doc[k] for k in ("price_mode", "show_taxed")})
             if not old or old.get("key") != doc["key"]:
                 self.store.append_history({"at": at, "by": by, "key": doc["key"], "action": "purchase", "no": doc["no"]})
         return saved[doc["no"]]
@@ -444,6 +445,7 @@ class App:
         cfg = purchase.load_config(self.data)
         short = str(doc.get("seller_short") or "").strip()
         images = {k: p.read_bytes() for k in ASSET_KINDS if (p := self.asset_path(k))}
+        doc = {**doc, **purchase.options(doc, cfg)}
         return f"采购订单-{no}{'-' + short if short else ''}.xlsx", purchase_xlsx.render(doc, cfg, images)
 
     def _overrides(self) -> dict:

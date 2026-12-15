@@ -5,6 +5,12 @@ Zane 2026-11-15：「po网页增加制作采购订单的功能，格式按照这
   零件行（行号、P/N、版本、描述、数量）从这个 PO 带出来；
 - 单价按未税填：PO 上的单价是含税价，÷ (1 + 税率) 四舍五入到分；预览里都能改；
 - 小计 = 数量 × 单价，含税总计 = 总计 × (1 + 税率)，跟样张一样。
+Zane 2026-12-15：「增加一个要不要加税后价那一行，以及选择使用税前价还是税后价」。所以又加了两个选项：
+- price_mode：单价用税前价（"ex"，未税，默认，跟上面一样）还是税后价（"incl"，含税，直接用 PO 上的含税单价；
+  ZTL 报的就是含税价）。用税后价时总计本身就是含税价，「含税总计」那一行不出；
+- show_taxed：要不要「含税金额（大写）/ 含税总计」那一行（兴华写未税价、不要这一行）。
+  以前存的单子没有这个字段：税率是 0 的当不要（以前就是靠税率 0 去掉这一行），别的照旧要。
+两个选项随供方记下来，下次同一家自动带出。
 抬头、收货信息、条款放 data/purchase.json；供方（全称 + 地址、联系人电话这些行）存 data/purchase_vendors.json，
 保存一次下次同一家自动带出。都只在 Mac 上，不进公开仓库。做过的采购订单存 data/purchases.json（按订单编号）。
 """
@@ -23,6 +29,8 @@ DEFAULT_CONFIG: dict = {
     "buyer": {"name": "", "lines": []},  # 抬头：公司名 + 下面几行（地址、电话邮箱）
     "ship_to": {"name": "", "lines": []},  # 收货信息：公司名 + 地址、联系人电话
     "tax_rate": 13,  # %
+    "price_mode": "ex",  # 单价默认用税前价（未税）；"incl" = 税后价（含税）
+    "show_taxed": True,  # 默认要「含税总计」那一行
     "number_prefix": "PO-",
     "tbd": "待定 (TBD)",  # 没有客户 PO 时客户订单号写这个
     # 每条「标题：正文」，标题打印成粗体；{no} 换成订单编号
@@ -33,6 +41,7 @@ DEFAULT_CONFIG: dict = {
         "联络与咨询：如有任何疑问或交期异常，请及时联系需方。",
     ],
 }
+PRICE_MODES = ("ex", "incl")  # 税前价（未税）、税后价（含税）
 SELF = {"凯阔", "kaikuo"}  # 供应商写凯阔 = 我们自己下给下级 vendor
 NO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 MAX_LINES = 100
@@ -59,7 +68,30 @@ def load_config(data: Path) -> dict:
             cfg[k] = [str(x) for x in v if str(x).strip()]
         elif isinstance(v, type(cfg[k])) or (k == "tax_rate" and isinstance(v, (int, float)) and not isinstance(v, bool)):
             cfg[k] = v
+    if cfg["price_mode"] not in PRICE_MODES:
+        cfg["price_mode"] = DEFAULT_CONFIG["price_mode"]
     return cfg
+
+
+def options(doc: dict, defaults: dict | None = None) -> dict:
+    """一张采购订单（或一家供方记下的）的两个选项：单价用税前价还是税后价、要不要含税总计那一行。
+    没写的按 defaults（配置）来；以前存的单子没有 show_taxed，税率是 0 的当不要。用税后价时那一行一定不出。"""
+    defaults = defaults or DEFAULT_CONFIG
+    mode = doc.get("price_mode")
+    if mode not in PRICE_MODES:
+        mode = defaults.get("price_mode") if defaults.get("price_mode") in PRICE_MODES else "ex"
+    show = doc.get("show_taxed")
+    if not isinstance(show, bool):
+        rate = doc.get("tax_rate")
+        show = bool(defaults.get("show_taxed", True)) if rate in (None, "") else _rate_nonzero(rate)
+    return {"price_mode": mode, "show_taxed": show and mode == "ex"}
+
+
+def _rate_nonzero(rate) -> bool:
+    try:
+        return float(str(rate).replace("%", "").strip()) != 0
+    except ValueError:
+        return True
 
 
 def money(x) -> float:
@@ -157,10 +189,11 @@ def _num_text(v) -> str:
 
 
 def draft(o: dict, cfg: dict, vendors: list[dict], today: str) -> dict:
-    """新做一张时预览里的默认内容。"""
+    """新做一张时预览里的默认内容。单价用税前价还是税后价、要不要含税总计那一行，按这家供方上次存的，没存过按配置。"""
     short = seller_short(o)
     v = find_vendor(vendors, short)
     rate = cfg["tax_rate"]
+    opts = options({k: v[k] for k in ("price_mode", "show_taxed") if k in v} if v else {}, cfg)
     lines = []
     for ln in o.get("lines") or []:
         if not isinstance(ln, dict):
@@ -174,7 +207,8 @@ def draft(o: dict, cfg: dict, vendors: list[dict], today: str) -> dict:
         lines.append({
             "line": _num_text(ln.get("customer_line")), "pn": str(ln.get("pn") or ""), "rev": str(ln.get("rev") or ""),
             "desc": str(ln.get("desc") or ""), "qty": _num_text(ln.get("qty")),
-            "price": _num_text(price_ex_tax(incl, rate)), "price_incl": incl if incl not in (None, "") else None,
+            "price": _num_text(incl if opts["price_mode"] == "incl" else price_ex_tax(incl, rate)),
+            "price_incl": incl if incl not in (None, "") else None,
         })
     po = str(o.get("po") or "")
     return {
@@ -184,7 +218,7 @@ def draft(o: dict, cfg: dict, vendors: list[dict], today: str) -> dict:
         "seller": {"name": v["name"], "lines": list(v.get("lines") or [])} if v else {"name": "", "lines": []},
         "seller_short": short,
         "ship_to": copy.deepcopy(cfg["ship_to"]),
-        "tax_rate": rate,
+        "tax_rate": rate, **opts,
         "lines": lines or [{"line": "", "pn": "", "rev": "", "desc": "", "qty": "", "price": "", "price_incl": None}],
         "terms": [t.replace("{no}", f"{cfg['number_prefix']}{po}") for t in cfg["terms"]],
         "po_amount": o.get("amount"),  # PO 上的含税合计，预览里对照用
@@ -242,6 +276,13 @@ def build(payload, orders_by_key: dict[str, dict], cfg: dict) -> dict:
     if not 0 <= rate <= 100:
         raise EditError("税率要在 0 到 100 之间")
     rate = int(rate) if rate.is_integer() else round(rate, 2)
+    mode = payload.get("price_mode") or "ex"
+    if mode not in PRICE_MODES:
+        raise EditError("单价要选税前价或税后价")
+    show = payload.get("show_taxed")
+    if show is not None and not isinstance(show, bool):
+        raise EditError("含税总计那一行的开关不对")
+    opts = options({"price_mode": mode, "show_taxed": show, "tax_rate": rate})
     rows_in = payload.get("lines")
     if not isinstance(rows_in, list) or not rows_in:
         raise EditError("至少要有一行零件")
@@ -276,13 +317,14 @@ def build(payload, orders_by_key: dict[str, dict], cfg: dict) -> dict:
     terms = [s for s in (_clean(t, 400, "条款") for t in terms_in) if s]
     if len(terms) > MAX_TERMS:
         raise EditError(f"条款最多 {MAX_TERMS} 条")
-    taxed = (total * (1 + Decimal(str(rate)) / 100)).quantize(CENT, ROUND_HALF_UP)
+    # 单价用税后价时总计本身就是含税价；用税前价时含税总计 = 总计 × (1 + 税率)（不出那一行也照样算，列表里用）
+    taxed = total if opts["price_mode"] == "incl" else (total * (1 + Decimal(str(rate)) / 100)).quantize(CENT, ROUND_HALF_UP)
     q = int(qty_total) if qty_total == qty_total.to_integral_value() else float(qty_total)
     return {
         "key": key, "po": str(o.get("po") or ""), "supplier": o.get("supplier") or "",
         "no": no, "date": date, "due": due, "customer_po": _clean(payload.get("customer_po"), 80, "客户订单号"),
         "seller": _party(payload.get("seller"), "供方", True), "ship_to": _party(payload.get("ship_to"), "收货信息", False),
-        "tax_rate": rate, "lines": lines, "qty_total": q,
+        "tax_rate": rate, **opts, "lines": lines, "qty_total": q,
         "total": money(total), "total_upper": rmb_upper(total), "taxed": money(taxed), "taxed_upper": rmb_upper(taxed),
         "terms": terms,
         "seal": payload.get("seal") is not False,  # 需方默认盖公章（Zane 11-15），预览里可以去掉
@@ -324,8 +366,9 @@ class PurchaseStore:
         except EditError:
             return []
 
-    def remember_vendor(self, seller: dict, short: str) -> None:
-        """存采购订单时顺便记下供方（同全称覆盖成这次的写法），简称记进 names，下次同一家自动带出。"""
+    def remember_vendor(self, seller: dict, short: str, opts: dict | None = None) -> None:
+        """存采购订单时顺便记下供方（同全称覆盖成这次的写法）、简称（记进 names），还有单价用税前价还是税后价、
+        要不要含税总计那一行（opts），下次同一家自动带出。"""
         vendors = self._read(self.vendor_path, "vendors", list)
         vendors = [v for v in vendors if isinstance(v, dict) and v.get("name")]
         cur = next((v for v in vendors if v["name"] == seller["name"]), None)
@@ -333,6 +376,9 @@ class PurchaseStore:
             cur = {"name": seller["name"], "names": []}
             vendors.append(cur)
         cur["lines"] = list(seller["lines"])
+        for k in ("price_mode", "show_taxed"):
+            if opts and k in opts:
+                cur[k] = opts[k]
         names = [str(x) for x in cur.get("names") or []]
         if short and short != seller["name"] and short not in names:
             names.append(short)

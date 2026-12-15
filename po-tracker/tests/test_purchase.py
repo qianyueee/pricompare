@@ -109,6 +109,41 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(doc["seller"]["lines"], ["地址：甲路 2 号"])
         self.assertEqual(doc["terms"], ["包装要求：防潮。"])
 
+    def test_price_mode_and_taxed_row(self):
+        orders = {"90010|凯阔": ORDER}
+        doc = purchase.build(payload(), orders, CFG)  # 不带选项（旧网页）：税前价、要含税总计
+        self.assertEqual((doc["price_mode"], doc["show_taxed"]), ("ex", True))
+        # 税前价、不要含税总计那一行（兴华）：含税总计照样算
+        doc = purchase.build(payload(show_taxed=False), orders, CFG)
+        self.assertEqual((doc["price_mode"], doc["show_taxed"], doc["total"], doc["taxed"]), ("ex", False, 2400, 2712))
+        # 税后价（ZTL 报的含税价）：总计就是含税价，那一行一定不出
+        doc = purchase.build(payload(price_mode="incl", show_taxed=True), orders, CFG)
+        self.assertEqual((doc["price_mode"], doc["show_taxed"], doc["total"], doc["taxed"]), ("incl", False, 2400, 2400))
+        self.assertEqual(doc["taxed_upper"], "人民币贰仟肆佰元整")
+        # 以前靠税率 0 去掉那一行的单子，不带选项时还是不出
+        doc = purchase.build(payload(tax_rate="0"), orders, CFG)
+        self.assertEqual((doc["show_taxed"], doc["taxed"]), (False, 2400))
+        for kw in (dict(price_mode="gross"), dict(show_taxed="yes")):
+            with self.assertRaises(EditError):
+                purchase.build(payload(**kw), orders, CFG)
+
+    def test_options_for_old_docs(self):
+        self.assertEqual(purchase.options({"tax_rate": 13}), {"price_mode": "ex", "show_taxed": True})
+        self.assertEqual(purchase.options({"tax_rate": 0}), {"price_mode": "ex", "show_taxed": False})
+        self.assertEqual(purchase.options({"tax_rate": 13, "price_mode": "incl", "show_taxed": True}),
+                         {"price_mode": "incl", "show_taxed": False})
+        self.assertEqual(purchase.options({}, {**CFG, "price_mode": "incl"}), {"price_mode": "incl", "show_taxed": False})
+        self.assertEqual(purchase.options({}, {**CFG, "show_taxed": False}), {"price_mode": "ex", "show_taxed": False})
+
+    def test_draft_uses_vendor_options(self):
+        d = purchase.draft(ORDER, CFG, [{**VENDORS[0], "price_mode": "incl", "show_taxed": False}], "2026-11-16")
+        self.assertEqual((d["price_mode"], d["show_taxed"]), ("incl", False))
+        self.assertEqual([ln["price"] for ln in d["lines"]], ["226", "226"])  # 直接用 PO 上的含税单价
+        d = purchase.draft(ORDER, CFG, [{**VENDORS[0], "price_mode": "ex", "show_taxed": False}], "2026-11-16")
+        self.assertEqual((d["price_mode"], d["show_taxed"], d["lines"][0]["price"]), ("ex", False, "200"))
+        d = purchase.draft(ORDER, {**CFG, "price_mode": "incl"}, [], "2026-11-16")  # 没记过的供方按配置
+        self.assertEqual((d["price_mode"], d["show_taxed"], d["lines"][0]["price"]), ("incl", False, "226"))
+
     def test_bad_input(self):
         orders = {"90010|凯阔": ORDER}
         for kw, msg in ((dict(key="nope|x"), "找不到"), (dict(no="PO 1"), "订单编号"), (dict(date=""), "订单日期"),
@@ -139,6 +174,25 @@ class XlsxTest(unittest.TestCase):
         self.assertIn("<b/>", sheet)  # 供方名称粗体
         self.assertIn('name="PO-90010"', z.read("xl/workbook.xml").decode())
         self.assertIn("等线", z.read("xl/styles.xml").decode())
+
+    def test_taxed_row_optional(self):
+        def sheet(**kw):
+            doc = purchase.build(payload(**kw), {"90010|凯阔": ORDER}, CFG)
+            return zipfile.ZipFile(io.BytesIO(purchase_xlsx.render(doc, CFG))).read("xl/worksheets/sheet1.xml").decode()
+        with_row = sheet()
+        self.assertIn("含税总计", with_row)
+        self.assertIn("ROUND(K", with_row)
+        for kw in (dict(show_taxed=False), dict(price_mode="incl")):
+            s = sheet(**kw)
+            self.assertNotIn("含税总计", s, kw)
+            self.assertNotIn("含税金额", s, kw)
+            self.assertIn("合计金额（大写）：", s)
+            self.assertIn("订单条款与备注说明", s)
+            self.assertIn("人民币贰仟肆佰元整", s)
+        # 存过的旧单（税率 0、没有选项）导出也不出那一行
+        doc = {k: v for k, v in purchase.build(payload(tax_rate="0"), {"90010|凯阔": ORDER}, CFG).items() if k not in ("price_mode", "show_taxed")}
+        s = zipfile.ZipFile(io.BytesIO(purchase_xlsx.render(doc, CFG))).read("xl/worksheets/sheet1.xml").decode()
+        self.assertNotIn("含税总计", s)
 
     def test_logo_and_seal(self):
         doc = purchase.build(payload(), {"90010|凯阔": ORDER}, CFG)
@@ -216,7 +270,8 @@ class PurchaseApiTest(unittest.TestCase):
         self.assertTrue(d["saved"])
         self.assertEqual(d["doc"]["lines"][0]["price_incl"], 226)
         vend = json.loads((self.data / "purchase_vendors.json").read_text(encoding="utf-8"))["vendors"]
-        self.assertEqual(vend, [{"name": "某某甲厂精密有限公司", "names": ["甲厂"], "lines": ["地址：甲路 2 号"]}])
+        self.assertEqual(vend, [{"name": "某某甲厂精密有限公司", "names": ["甲厂"], "lines": ["地址：甲路 2 号"],
+                                 "price_mode": "ex", "show_taxed": True}])
         r, orders_doc = self.get_json("/api/orders")
         o = orders_doc["orders"][0]
         self.assertEqual(o["purchased"], [{"no": "PO-90010", "date": "2026-11-16"}])
@@ -234,6 +289,28 @@ class PurchaseApiTest(unittest.TestCase):
         self.assertTrue(zipfile.is_zipfile(io.BytesIO(body)))
         r, _ = ts.ServerTest.req(self, "GET", "/api/purchase/xlsx?no=nope", {"Host": "localhost"})
         self.assertEqual(r.status, 404)
+
+    def test_options_remembered_per_vendor(self):
+        key = quote("90010|凯阔")
+        r, doc = self.post({"by": "小王", "purchase": payload(price_mode="incl", lines=[{"pn": "P-1", "qty": "2", "price": "226"}])})
+        self.assertEqual(r.status, 200, doc)
+        self.assertEqual((doc["purchase"]["price_mode"], doc["purchase"]["show_taxed"], doc["purchase"]["taxed"]), ("incl", False, 452))
+        r, d = self.get_json(f"/api/purchase/draft?key={key}")
+        self.assertEqual((d["doc"]["price_mode"], d["doc"]["show_taxed"]), ("incl", False))
+        vend = json.loads((self.data / "purchase_vendors.json").read_text(encoding="utf-8"))["vendors"][0]
+        self.assertEqual((vend["price_mode"], vend["show_taxed"]), ("incl", False))
+        r, orders_doc = self.get_json("/api/orders")
+        self.assertEqual((orders_doc["meta"]["purchase"]["price_mode"], orders_doc["meta"]["purchase"]["show_taxed"]), ("ex", True))
+        r, body = ts.ServerTest.req(self, "GET", "/api/purchase/xlsx?no=PO-90010", {"Host": "localhost"})
+        self.assertNotIn("含税总计", zipfile.ZipFile(io.BytesIO(body)).read("xl/worksheets/sheet1.xml").decode())
+        # 存过的旧单（税率 0、没有选项字段）再打开：不出含税总计那一行
+        saved = json.loads((self.data / "purchases.json").read_text(encoding="utf-8"))
+        for k in ("price_mode", "show_taxed"):
+            saved["purchases"]["PO-90010"].pop(k)
+        saved["purchases"]["PO-90010"]["tax_rate"] = 0
+        (self.data / "purchases.json").write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        r, d = self.get_json(f"/api/purchase/draft?key={key}")
+        self.assertEqual((d["doc"]["price_mode"], d["doc"]["show_taxed"]), ("ex", False))
 
     def test_font_only_from_data_dir(self):
         r, _ = ts.ServerTest.req(self, "GET", "/fonts/Deng.ttf", {"Host": "localhost"})

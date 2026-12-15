@@ -3,6 +3,8 @@
 // 展开一个 PO →「做采购订单」→ 预览（内容都能改）→ 导出 Excel / 打印（存 PDF）。保存时服务器重新算钱，
 // 记进 data/purchases.json；供方全称和地址、联系人电话记下来，下次同一家自动带出。
 // Zane 11-15：Tony 的 PO 价都是含税价，所以带出来的单价 = 含税单价 ÷ (1 + 税率)，四舍五入到分。
+// Zane 12-15：可以选单价用税前价（未税，默认）还是税后价（含税，直接用 PO 上的含税单价，总计就是含税价、不出含税总计那一行），
+// 用税前价时还可以选要不要「含税总计」那一行。两个选项跟供方一起记下来，下次同一家自动带出。
 // 版式是 Zane 11-15 晚上定稿的正式单据：只用黑白灰，左上 logo、右边「采购订单」，标题和双方名称思源宋体、其余等线，
 // 底部双方只有盖章和日期（需方日期 = 订单日期，供方空着），需方默认盖公章。logo 和公章只放 Mac 的 data/assets/，网页上可以换图。
 // 用 app.js 里的 state、$、esc、postJSON、store、NAME_KEY、load 等。
@@ -81,6 +83,43 @@ function purMsg(text, cls) {
   el.className = `inv-msg ${cls || ''}`;
 }
 
+// 这张单出不出「含税金额（大写）/ 含税总计」那一行：用税后价时不出；以前存的单没有 show_taxed，税率是 0 的不出
+function purShowTaxed(d) {
+  if (d.price_mode === 'incl') return false;
+  if (typeof d.show_taxed === 'boolean') return d.show_taxed;
+  const rate = purNum(d.tax_rate);
+  return !(Number.isFinite(rate) && rate === 0);
+}
+
+// 切换税前价 / 税后价时换算一行的单价：还是从 PO 带出来的那个数，就换成 PO 含税单价（或它 ÷ (1 + 税率)），
+// 手改过的按税率乘除，四舍五入到分
+function purConvert(l, toMode, rate) {
+  const r = 1 + rate / 100;
+  const pi = purNum(l.price_incl);
+  const cur = purNum(l.price);
+  if (Number.isFinite(pi)) {
+    const fromPo = toMode === 'incl' ? cents(pi / r) : cents(pi);
+    if (!Number.isFinite(cur) || cents(cur) === fromPo) return String(toMode === 'incl' ? pi : cents(pi / r) / 100);
+  }
+  if (!Number.isFinite(cur)) return l.price;
+  return String(cents(toMode === 'incl' ? cur * r : cur / r) / 100);
+}
+
+function setPriceMode(mode) {
+  const p = state.pur;
+  if (mode === p.price_mode) return;
+  const rate = purNum(p.tax_rate);
+  if (!Number.isFinite(rate)) {
+    purMsg('税率不对，单价没法换算', 'bad');
+    renderPurchase();
+    return;
+  }
+  p.lines.forEach((l) => (l.price = purConvert(l, mode, rate)));
+  p.price_mode = mode;
+  renderPurchase();
+  purMsg(mode === 'incl' ? `单价换成税后价（含 ${rate}% 税），总计就是含税价` : `单价换成税前价（未税，税率 ${rate}%）`);
+}
+
 function findPurVendor(name) {
   const n = String(name || '').trim().toLowerCase();
   if (!n) return null;
@@ -96,6 +135,8 @@ async function openPurchase(key) {
     const d = doc.doc;
     state.pur = {
       ...d,
+      price_mode: d.price_mode === 'incl' ? 'incl' : 'ex',
+      show_taxed: d.show_taxed !== false,
       seller: { name: d.seller.name || '', lines: (d.seller.lines || []).join('\n') },
       ship_to: { name: d.ship_to.name || '', lines: (d.ship_to.lines || []).join('\n') },
       terms: (d.terms || []).join('\n'),
@@ -157,6 +198,8 @@ function assetBar() {
 
 function renderPurchase() {
   const p = state.pur;
+  const incl = p.price_mode === 'incl';
+  const showTaxed = purShowTaxed(p);
   const vendors = (purCfg().vendors || []).map((v) => `<option value="${esc(v.name)}"></option>`).join('');
   const rows = p.lines
     .map(
@@ -167,7 +210,7 @@ function renderPurchase() {
       <td><input data-f="rev" maxlength="12" value="${esc(l.rev)}" aria-label="版本" /></td>
       <td><input data-f="desc" maxlength="200" value="${esc(l.desc)}" aria-label="产品描述" /></td>
       <td><input data-f="qty" inputmode="decimal" class="num" value="${esc(l.qty)}" aria-label="数量" /></td>
-      <td><input data-f="price" inputmode="decimal" class="num" value="${esc(l.price)}" aria-label="单价（未税）" />${
+      <td><input data-f="price" inputmode="decimal" class="num" value="${esc(l.price)}" aria-label="单价（${incl ? '含税' : '未税'}）" />${
         l.price_incl !== null && l.price_incl !== undefined ? `<div class="pur-hint">PO 含税 ¥${esc(num(l.price_incl))}</div>` : ''
       }</td>
       <td class="num" data-out="amt"></td>
@@ -189,13 +232,20 @@ function renderPurchase() {
               <textarea id="pur-tlines" rows="3">${esc(p.ship_to.lines)}</textarea></td></tr>
     </table>
     <datalist id="pur-vendors">${vendors}</datalist>
+    <div class="pur-opts">
+      <span class="pur-opt-k">单价用</span>
+      <label><input type="radio" name="pur-pm" value="ex"${incl ? '' : ' checked'} /> 税前价（未税）</label>
+      <label><input type="radio" name="pur-pm" value="incl"${incl ? ' checked' : ''} /> 税后价（含税）</label>
+      <label class="pur-opt-tax${incl ? ' off' : ''}" title="${incl ? '单价已经是含税价，总计就是含税价，不用这一行' : ''}"><input type="checkbox" id="pur-showtax"${showTaxed ? ' checked' : ''}${incl ? ' disabled' : ''} /> 加「含税总计」那一行</label>
+      <label class="pur-opt-rate">税率 <input id="pur-rate" inputmode="decimal" class="num rate" value="${esc(p.tax_rate)}" aria-label="税率" />%</label>
+    </div>
     <div class="inv-table-wrap"><table class="pur-items">
-      <thead><tr><th>序号</th><th>行号</th><th>物料编码<br>(P/N)</th><th>版本</th><th>产品描述 (Description)</th><th>数量</th><th>单价 (RMB)<br><span class="th-sub">未税</span></th><th>小计 (RMB)</th><th></th></tr></thead>
+      <thead><tr><th>序号</th><th>行号</th><th>物料编码<br>(P/N)</th><th>版本</th><th>产品描述 (Description)</th><th>数量</th><th>单价 (RMB)<br><span class="th-sub">${incl ? '含税' : '未税'}</span></th><th>小计 (RMB)</th><th></th></tr></thead>
       <tbody id="pur-rows">${rows}</tbody>
       <tbody>
         <tr><td colspan="9" class="pur-add"><button type="button" class="btn-link" data-act="pur-add">＋ 加一行</button></td></tr>
         <tr class="tot"><td colspan="5" id="pur-up1"></td><td class="c" id="pur-qty"></td><td class="c">总计<br>(Total)</td><td class="num" id="pur-total"></td><td></td></tr>
-        <tr class="tot"><td colspan="6" id="pur-up2"></td><td class="c nowrap">含税总计<br>(含 <input id="pur-rate" inputmode="decimal" class="num rate" value="${esc(p.tax_rate)}" aria-label="税率" />%税)</td><td class="num" id="pur-taxed"></td><td></td></tr>
+        ${showTaxed ? `<tr class="tot"><td colspan="6" id="pur-up2"></td><td class="c nowrap">含税总计<br>(含<span id="pur-rate-t">${esc(p.tax_rate)}</span>%税)</td><td class="num" id="pur-taxed"></td><td></td></tr>` : ''}
       </tbody>
     </table></div>
     <p class="pur-cmp muted" id="pur-cmp"></p>
@@ -206,7 +256,7 @@ function renderPurchase() {
       <div id="pur-sign">${signHtml(purSignDoc())}</div>
     </div>
     ${assetBar()}
-    <p class="muted inv-help">单价按未税填：从 PO 带出来的是 PO 上的含税单价 ÷ (1 + 税率)，四舍五入到分，可以直接改成供方报的未税价。导出或打印时会保存；供方全称和下面几行会记下来，下次同一家自动带出。</p>`;
+    <p class="muted inv-help">单价用税前价时，从 PO 带出来的是 PO 上的含税单价 ÷ (1 + 税率)，四舍五入到分；用税后价时直接用 PO 上的含税单价，总计就是含税价，不出「含税总计」那一行。都可以直接改成供方报的价；切换时已填的单价按税率换算。导出或打印时会保存；供方全称、下面几行和这两个选项会记下来，下次同一家自动带出。</p>`;
   purTotals();
 }
 
@@ -238,7 +288,8 @@ function purCalc() {
     return c;
   });
   const rate = purNum(p.tax_rate);
-  const taxed = ok && Number.isFinite(rate) ? cents((total / 100) * (1 + rate / 100)) : NaN;
+  // 用税后价时总计本身就是含税价
+  const taxed = !ok ? NaN : p.price_mode === 'incl' ? total : Number.isFinite(rate) ? cents((total / 100) * (1 + rate / 100)) : NaN;
   return { amts, total: ok ? total : NaN, qty, taxed, rate };
 }
 
@@ -249,10 +300,13 @@ function purTotals() {
     tr.querySelector('[data-out="amt"]').textContent = fmtYuan(c.amts[+tr.dataset.i]);
   });
   $('pur-up1').innerHTML = `<b>合计金额（大写）：${esc(rmbUpper(c.total))}</b>`;
-  $('pur-up2').innerHTML = `<b>含税金额（大写）：${esc(rmbUpper(c.taxed))}</b>`;
   $('pur-qty').textContent = Number.isFinite(c.qty) ? String(Math.round(c.qty * 10000) / 10000) : '';
   $('pur-total').textContent = fmtYuan(c.total);
-  $('pur-taxed').textContent = fmtYuan(c.taxed);
+  if ($('pur-taxed')) {
+    $('pur-up2').innerHTML = `<b>含税金额（大写）：${esc(rmbUpper(c.taxed))}</b>`;
+    $('pur-rate-t').textContent = p.tax_rate;
+    $('pur-taxed').textContent = fmtYuan(c.taxed);
+  }
   const po = purNum(p.po_amount);
   $('pur-cmp').textContent =
     Number.isFinite(po) && Number.isFinite(c.taxed) && cents(po) !== c.taxed
@@ -277,7 +331,7 @@ function onPurInput(e) {
     purTotals();
     return;
   }
-  if (t.id === 'pur-seal' || t.id === 'pur-file') return; // change 事件里处理
+  if (t.id === 'pur-seal' || t.id === 'pur-file' || t.id === 'pur-showtax' || t.name === 'pur-pm') return; // change 事件里处理
   const map = { 'pur-date': 'date', 'pur-due': 'due', 'pur-cpo': 'customer_po', 'pur-rate': 'tax_rate', 'pur-terms': 'terms' };
   if (t.id === 'pur-no') {
     const old = p.no;
@@ -306,6 +360,11 @@ function onPurChange(e) {
   if (t.id === 'pur-seal') {
     state.pur.seal = t.checked;
     refreshSign();
+  } else if (t.name === 'pur-pm' && t.checked) {
+    setPriceMode(t.value);
+  } else if (t.id === 'pur-showtax') {
+    state.pur.show_taxed = t.checked;
+    renderPurchase();
   } else if (t.id === 'pur-file' && t.files && t.files[0]) {
     uploadAsset(state.purUpKind, t.files[0]);
     t.value = '';
@@ -412,10 +471,16 @@ async function savePurchase() {
       lines: p.lines.map((l) => ({ line: l.line.trim(), pn: l.pn.trim(), rev: l.rev.trim(), desc: l.desc.trim(), qty: String(l.qty).trim(), price: String(l.price).trim() })),
       terms: splitLines(p.terms),
       seal: p.seal !== false,
+      price_mode: p.price_mode === 'incl' ? 'incl' : 'ex',
+      show_taxed: purShowTaxed(p),
     },
   });
   p.savedNo = no;
-  purMsg(`已保存 ${no}：含税总计 ${fmtYuan(cents(doc.purchase.taxed))}`, 'good');
+  const d = doc.purchase;
+  purMsg(
+    `已保存 ${no}：${d.price_mode === 'incl' ? '总计（含税）' : purShowTaxed(d) ? '含税总计' : '总计（未税）'} ${fmtYuan(cents(purShowTaxed(d) ? d.taxed : d.total))}`,
+    'good',
+  );
   load();
   return doc.purchase;
 }
@@ -489,7 +554,7 @@ function purPrintHtml(d) {
       <tr><th>序号</th><th>行号</th><th>物料编码<br>(P/N)</th><th>版本</th><th>产品描述 (Description)</th><th>数量</th><th>单价 (RMB)</th><th>小计 (RMB)</th></tr>
       ${rows}
       <tr class="pd-t"><td class="pd-c" colspan="5"><b>合计金额（大写）：</b>${esc(d.total_upper)}</td><td>${esc(d.qty_total)}</td><td class="pd-l">总计</td><td class="pd-a">${y(d.total)}</td></tr>
-      <tr class="pd-t"><td class="pd-c" colspan="6"><b>含税金额（大写）：</b>${esc(d.taxed_upper)}</td><td class="pd-l">含税总计<br>(含${esc(d.tax_rate)}%税)</td><td class="pd-a">${y(d.taxed)}</td></tr>
+      ${purShowTaxed(d) ? `<tr class="pd-t"><td class="pd-c" colspan="6"><b>含税金额（大写）：</b>${esc(d.taxed_upper)}</td><td class="pd-l">含税总计<br>(含${esc(d.tax_rate)}%税)</td><td class="pd-a">${y(d.taxed)}</td></tr>` : ''}
     </table>
     ${(d.terms || []).length ? `<div class="pd-terms"><div class="pd-h">订单条款与备注说明</div><ol>${d.terms.map(termHtml).join('')}</ol></div>` : ''}
     ${signHtml(d)}
