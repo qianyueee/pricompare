@@ -53,15 +53,30 @@ export {
 export { KZ_PREFIX, kzQuoteNo, normalizeReceivedDate, seqIndex, seqLetters, todayYmd } from './master/quoteNo'
 export {
   KIT_DESCRIPTION,
+  KIT_EXCLUDE_TAGS,
   KIT_MARK,
+  KIT_REASON_LABELS,
   formatKitSpec,
+  isKitReasonLabel,
   isKitSpecText,
   isKitTotalCells,
   isKitTotalRow,
   parseKitSpec,
   type KitMember,
 } from './master/kitSpec'
-export { refreshKitTotals } from './master/kitTotal'
+export {
+  batchFamily,
+  classifyNote,
+  fmtMoney,
+  kitBreakdown,
+  kitCellTip,
+  refreshKitTotals,
+  vendorNote,
+  type KitColumnInfo,
+  type KitMissing,
+  type KitOwnRowPrice,
+  type KitRowInfo,
+} from './master/kitTotal'
 export {
   suggestBatchFromMaster,
   partSetOverlap,

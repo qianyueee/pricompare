@@ -9,7 +9,7 @@ import { analyzeSheet } from '../engine/analyze'
 import { KK_COL, KK_VENDOR_COLS } from '../engine/export/kkLayout'
 import { cleanAmountString, cleanMasterAmounts } from '../engine/master/clean'
 import { planAddRows, type AddRowInput } from '../engine/master/addRows'
-import { formatKitSpec, isKitTotalRow, parseKitSpec } from '../engine/master/kitSpec'
+import { KIT_EXCLUDE_TAGS, formatKitSpec, isKitTotalRow, parseKitSpec } from '../engine/master/kitSpec'
 import { planMerge, type MergeOptions, type MergePlan } from '../engine/master/merge'
 import { normalizeReceivedDate, todayYmd } from '../engine/master/quoteNo'
 import { isDataRow, isPlaceholderRow, parseMasterWorkbook, type MasterCell, type MasterData } from '../engine/master/model'
@@ -55,7 +55,8 @@ const HELP = `用法：node cli.mjs <命令> [参数]
                                            之后并入报价时只填价格交期等，规格列谁都不覆盖。
                                            套件/装配询价再加套件合计行：{"pn":套件料号,"qty":几套,
                                            "kit":{"members":[{"pn":零件,"per":每套几件}]}}，插在本组最后一行后面，
-                                           价格按零件行自动加总（每次总表改动都重算）
+                                           价格按零件行自动加总（每次总表改动都重算）；零件可加 "tag":"客供"/"外购"/"不含"，
+                                           这一项不算进合计、也不算缺项；零件在兄弟批次（批次名末尾「（2/3）」「补充」）里也认
   batches [--last N]                       最近的询价组：行号范围、各家已填几行
   rows [--batch B] [--pn P] [--last N] [--json]
                                            查总表行（Excel 行号、各家价格、单号、交期、备注）
@@ -463,7 +464,18 @@ async function addRowsCmd() {
   const rowsIn = input.map((r) => ({
     ...r,
     qty: r.qty === undefined || r.qty === null ? null : Number(r.qty),
-    ...(r.kit ? { kit: { members: r.kit.members.map((m) => ({ pn: m.pn.trim(), per: Number(m.per) })) } } : {}),
+    ...(r.kit
+      ? {
+          kit: {
+            members: r.kit.members.map((m) => ({
+              pn: m.pn.trim(),
+              per: Number(m.per),
+              // [客供] [外购] [不含]：不算进合计，悬停时注明「不含」
+              ...(typeof m.tag === 'string' && KIT_EXCLUDE_TAGS.includes(m.tag.trim()) ? { tag: m.tag.trim() } : {}),
+            })),
+          },
+        }
+      : {}),
   }))
   const dryRun = values['dry-run'] ?? false
   // 预建行是在表尾新增：期间别人删过行就重来（最多 3 次），不会写错位置
