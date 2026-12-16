@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { KK_COL, KK_VENDOR_COLS, colLetter, isKitTotalRow, isKkVendorCol } from '@engine/index'
-import type { MasterRow } from '@engine/index'
+import { KK_COL, KK_VENDOR_COLS, colLetter, fmtMoney, isKitTotalRow, isKkVendorCol, kitBreakdown, kitCellTip } from '@engine/index'
+import type { KitRowInfo, MasterRow } from '@engine/index'
 import { api } from '../api'
 import { useSession } from '../store/session'
 import {
@@ -187,6 +187,9 @@ function CellEditor(props: { initial: string; onDone: (value: string | null) => 
   )
 }
 
+/** 套件合计行「缺N项」后面的灰字：已报小计，取整（悬停里有两位小数的） */
+const kitSubtotalText = (n: number): string => `小计${fmtMoney(Math.round(n))}`
+
 interface RowProps {
   row: MasterRow
   rowIndex: number
@@ -202,6 +205,8 @@ interface RowProps {
   onFinishEdit: (rowIndex: number, col: number, value: string | null) => void
   /** 批次列显示的是 PO 号（Consolidated 视图的询价行）时，总表里原来的批次：提示里给出，编辑时用它 */
   batchNote?: string
+  /** 套件合计行：「缺N项」各格的已报小计和缺项原因（只显示，不在总表里） */
+  kitInfo?: KitRowInfo
 }
 
 const MasterRowView = memo(function MasterRowView({
@@ -216,6 +221,7 @@ const MasterRowView = memo(function MasterRowView({
   stickyLeft,
   onFinishEdit,
   batchNote,
+  kitInfo,
 }: RowProps) {
   const spans = parseSpans(rangeSpans)
   // 供应商列最低价高亮（≥2 家有数值才标）
@@ -242,6 +248,9 @@ const MasterRowView = memo(function MasterRowView({
         const isTdb = isVendor && typeof v === 'string' && /tdb|tbd|待定/i.test(v)
         const isEditing = editingCol === c
         const tinted = spans.some(([a, b]) => c >= a && c <= b) || selectedCols.has(c)
+        // 套件合计行「缺N项」的格：后面灰字显示已报小计，悬停看缺哪几项、为什么没报（Zane 2026-12-16）
+        const kitCol = kit ? kitInfo?.cols.find((x) => x.col === c) : undefined
+        const kitTip = kit ? kitCellTip(kitInfo, c) : ''
         return (
           <td
             key={c}
@@ -250,7 +259,7 @@ const MasterRowView = memo(function MasterRowView({
               c === 0
                 ? '点击选中本行；按住拖动可多选（用于比价/复制/删除）'
                 : kit && c !== KK_COL.name && c !== KK_COL.comment2
-                  ? `套件合计：各零件单价 × 每套用量加起来（按本组零件行自动算，零件报价变了跟着变；「缺N项」= 这家有 N 个零件没报数字价）。组成见 AE 列。${cellText(v) ? `\n${cellText(v)}` : ''}`
+                  ? `套件合计：各零件单价 × 每套用量加起来（按本组零件行自动算，零件报价变了跟着变；「缺N项」= 这家有 N 个零件没报数字价，灰字是已报的小计）。组成见 AE 列。${cellText(v) ? `\n${cellText(v)}` : ''}${kitTip && (isVendor || c === KK_COL.quoteEach) ? `\n\n${kitTip}` : ''}`
                 : c === KK_COL.name && batchNote !== undefined
                   ? `PO ${cellText(v)} · 询价批次 ${batchNote}（双击显示整批）`
                   : c === KK_COL.name && cellText(v)
@@ -290,6 +299,13 @@ const MasterRowView = memo(function MasterRowView({
               />
             ) : c === 0 && selected ? (
               '✓'
+            ) : kitCol ? (
+              <>
+                {cellText(v)}
+                <span data-testid="kit-subtotal" className="ml-1 text-[10px] font-normal text-slate-500">
+                  {kitSubtotalText(kitCol.subtotal)}
+                </span>
+              </>
             ) : (
               cellText(v)
             )}
@@ -343,6 +359,8 @@ export default function MasterTable(props: {
 }) {
   const editMasterCell = useSession((s) => s.editMasterCell)
   const allRows = useSession((s) => s.master?.rows)
+  // 套件合计行的已报小计和缺项原因：总表变了才重算
+  const kitInfos = useMemo(() => (allRows ? kitBreakdown(allRows) : new Map<number, KitRowInfo>()), [allRows])
   const [editing, setEditing] = useState<{ rowIndex: number; col: number } | null>(null)
 
   // 引用不变：每一行都拿到它，变了就会让 2000 多行全部重画
@@ -361,8 +379,20 @@ export default function MasterTable(props: {
     () => COL_WIDTHS.map((min, c) => ({ min, max: min * 1.6, header: measurer.header(c) })),
     [measurer],
   )
+  // 量列宽时把套件合计行「缺N项」后面的灰字小计也算上（只有这几行换成显示用的文字，别的行照旧走缓存）
+  const measureRows = useMemo(() => {
+    if (!allRows) return []
+    if (kitInfos.size === 0) return allRows
+    return allRows.map((r, i) => {
+      const info = kitInfos.get(i)
+      if (!info || info.cols.length === 0) return r
+      const cells = [...r.cells]
+      for (const c of info.cols) cells[c.col] = `${cellText(r.cells[c.col])} ${kitSubtotalText(c.subtotal)}`
+      return { cells }
+    })
+  }, [allRows, kitInfos])
   const widths = useSameNumbers(
-    useMemo(() => columnWidths(allRows ?? [], specs, measurer.measure, widthCache.current), [allRows, specs, measurer]),
+    useMemo(() => columnWidths(measureRows, specs, measurer.measure, widthCache.current), [measureRows, specs, measurer]),
   )
   const stickyLeft = useMemo(() => stickyLefts(widths, STICKY_COUNT), [widths])
   const shownCols = useMemo(
@@ -639,6 +669,7 @@ export default function MasterTable(props: {
                 stickyLeft={stickyLeft}
                 onFinishEdit={finishEdit}
                 batchNote={batchNote}
+                kitInfo={kitInfos.get(index)}
               />
             )
           })}

@@ -3,7 +3,12 @@ import {
   KK_COL,
   KK_COL_COUNT,
   applyMasterOp,
+  batchFamily,
+  classifyNote,
   formatKitSpec,
+  kitBreakdown,
+  kitCellTip,
+  vendorNote,
   isKitTotalRow,
   opShiftsRows,
   parseKitSpec,
@@ -196,5 +201,109 @@ describe('套件合计行：补到已有的组里（组在表中间）', () => {
   it('没有合计行的总表：重算什么都不做，返回同一个对象', () => {
     const m = base()
     expect(refreshKitTotals(m)).toEqual({ master: m, changed: 0 })
+  })
+})
+
+describe('套件合计行：兄弟批次、[客供] 标记', () => {
+  it('批次名去掉「（1/3）」「(2/3)」「补充」就是兄弟批次', () => {
+    expect(batchFamily('20261206 0994325-003 0994326-003（1/3）')).toBe('20261206 0994325-003 0994326-003')
+    expect(batchFamily('20261206 X (2/3)')).toBe('20261206 X')
+    expect(batchFamily('20261207 Marc 补充')).toBe('20261207 Marc')
+    expect(batchFamily('20261207 Marc')).toBe('20261207 Marc')
+    expect(batchFamily('20261201 Marc A')).toBe('20261201 Marc A')
+  })
+
+  it('AE 零件后面的 [客供] [外购] [不含] 认得出、写得回去；别的方括号当没写', () => {
+    const t = 'KIT合计：A-1×1 + B-2×2[客供] + C-3×1【外购】 + D-4×1 [不含] + E-5×1[随便]'
+    expect(parseKitSpec(t)).toEqual([
+      { pn: 'A-1', per: 1 },
+      { pn: 'B-2', per: 2, tag: '客供' },
+      { pn: 'C-3', per: 1, tag: '外购' },
+      { pn: 'D-4', per: 1, tag: '不含' },
+      { pn: 'E-5', per: 1 },
+    ])
+    expect(formatKitSpec(parseKitSpec(t))).toBe('KIT合计：A-1×1 + B-2×2[客供] + C-3×1[外购] + D-4×1[不含] + E-5×1')
+  })
+
+  const B1 = '20261206 Door（1/3）'
+  const B2 = '20261206 Door（2/3）'
+  const kitRow = (spec: string) => row({ 1: B1, 3: 'KIT-1', 5: 'KIT TOTAL 套件合计', 6: 1, [AE]: spec })
+  const parts = () => [
+    row({ 0: 1, 1: B1, 3: 'P-1', 6: 1, [H]: 100, [I]: 100, [J]: 100 }),
+    row({ 0: 2, 1: B1, 3: 'P-2', 6: 1, [H]: 50, [J]: 50, 29: 'ZTL 20261212:没报，原话「我们价格没有优势，所以没报」' }),
+    row({ 0: 3, 1: B2, 3: 'P-3', 6: 1, [H]: 30, [I]: 30, [J]: 30 }),
+    // 别的批次里同料号的行不算（不是兄弟批次）
+    row({ 0: 4, 1: '20261101 Other', 3: 'P-2', 6: 1, [I]: 999 }),
+  ]
+
+  it('零件在兄弟批次里也算进合计；本批没有、兄弟批次也没有才算缺', () => {
+    const m = applyMasterOp(mkMaster([...parts(), kitRow('KIT合计：P-1×1 + P-2×2 + P-3×1')]), {
+      kind: 'setCells',
+      cells: [],
+    }).master
+    const k = m.rows[4]!.cells
+    expect(k[J]).toBe(100 + 50 * 2 + 30)
+    expect(k[H]).toBe(100 + 50 * 2 + 30)
+    expect(k[I]).toBe('缺1项')
+  })
+
+  it('标了 [客供] 的零件不算进合计，也不算缺', () => {
+    const m = applyMasterOp(mkMaster([...parts(), kitRow('KIT合计：P-1×1 + P-2×2[客供] + P-3×1')]), {
+      kind: 'setCells',
+      cells: [],
+    }).master
+    const k = m.rows[4]!.cells
+    expect(k[I]).toBe(100 + 30)
+    expect(k[J]).toBe(100 + 30)
+  })
+
+  it('「缺N项」的格有已报小计和缺项原因：备注归类、只报了别的数量档、组里没询、写了「无」；总成行另报的价单独列出', () => {
+    const rows = [
+      ...parts(),
+      row({ 0: 5, 1: B1, 3: 'P-4', 6: 2, [J]: 20 }),
+      row({ 0: 6, 1: B1, 3: 'P-4', 6: 1, [I]: 25, [J]: 22 }),
+      row({ 0: 7, 1: B1, 3: 'P-5', 6: 1, [H]: 40, [I]: '无', [J]: 40 }),
+      row({ 0: 8, 1: B1, 3: 'KIT-1', 6: 1, [I]: 300, 29: 'ZTL:总成单价300为装配费及配件费用' }),
+      kitRow('KIT合计：P-1×1 + P-2×2 + P-3×1 + P-4×2 + P-5×1 + P-9×1 + P-6×1[客供]'),
+    ]
+    const m = applyMasterOp(mkMaster(rows), { kind: 'setCells', cells: [] }).master
+    const kit = 8
+    expect(m.rows[kit]!.cells[I]).toBe('缺4项')
+    const info = kitBreakdown(m.rows).get(kit)!
+    const ztl = info.cols.find((c) => c.col === I)!
+    expect(ztl).toMatchObject({ label: 'ZTL', subtotal: 130, quoted: 2, count: 6 })
+    expect(ztl.missing).toEqual([
+      { pn: 'P-2', per: 2, reason: '价格没优势', note: '没报，原话「我们价格没有优势，所以没报」' },
+      { pn: 'P-4', per: 2, reason: '只报了 1 件档 ¥25' },
+      { pn: 'P-5', per: 1, reason: '写了「无」' },
+      { pn: 'P-9', per: 1, reason: '这一组没询这个零件' },
+    ])
+    // HC 缺的只有组里没询的 P-9；H 缺 P-4（没有 H）和 P-9
+    expect(info.cols.find((c) => c.col === J)).toMatchObject({ subtotal: 100 + 100 + 30 + 40 + 40, quoted: 5 })
+    expect(info.cols.find((c) => c.col === H)!.missing.map((x) => [x.pn, x.reason])).toEqual([
+      ['P-4', '各家都没报'],
+      ['P-9', '这一组没询这个零件'],
+    ])
+    expect(info.excluded).toEqual([{ pn: 'P-6', per: 1, tag: '客供' }])
+    expect(info.ownRow).toEqual([{ col: I, label: 'ZTL', price: 300, note: '总成单价300为装配费及配件费用' }])
+    const tip = kitCellTip(info, I)
+    expect(tip).toContain('ZTL 已报 2/6 项，小计 130')
+    expect(tip).toContain('· 缺 P-4×2：只报了 1 件档 ¥25')
+    expect(tip).toContain('不含：P-6（客供）')
+    expect(tip).toContain('总成行另报 ZTL ¥300，没加进合计（总成单价300为装配费及配件费用）')
+    // 报全了的列没有明细
+    expect(kitBreakdown(applyMasterOp(mkMaster(parts()), { kind: 'setCells', cells: [] }).master.rows).size).toBe(0)
+  })
+
+  it('备注按供应商分段取，凯维备注写 SKW 或 KW 都认', () => {
+    const ad = 'XH:未税800; ZTL:工装球与支架客户提供；类似的公差按0-0.011MM报价; KW 20261101:做不了这个材料'
+    expect(vendorNote(ad, 'ZTL')).toBe('工装球与支架客户提供；类似的公差按0-0.011MM报价')
+    expect(vendorNote(ad, 'XH')).toBe('未税800')
+    expect(vendorNote(ad, 'SKW')).toBe('做不了这个材料')
+    expect(vendorNote(ad, 'HC')).toBe('')
+    expect(classifyNote('配件需KVS采购')).toBe('外购/客供')
+    expect(classifyNote('中间壁厚太薄了做不了')).toBe('做不了/不报')
+    expect(classifyNote('12-10 报价单这一项空着没报价')).toBe('报价单空着')
+    expect(classifyNote('交期10天')).toBe('见备注')
   })
 })
