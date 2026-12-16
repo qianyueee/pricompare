@@ -2,7 +2,7 @@ import { formatLeadTime } from '../normalize/leadtime'
 import { cleanAmountString } from './clean'
 import { KK_COL, KK_VENDOR_COLS } from '../export/kkLayout'
 import { isPlaceholderRow, KK_COL_COUNT, withCells, type MasterCell, type MasterData, type MasterRow, type MasterRowOrigin } from './model'
-import { isKitTotalRow } from './kitSpec'
+import { isKitReasonLabel, isKitTotalRow } from './kitSpec'
 import { nextQuoteEach } from './quoteEach'
 import { kzQuoteNo, normalizeReceivedDate, todayYmd } from './quoteNo'
 import type { QuoteRow } from '../types'
@@ -108,9 +108,12 @@ function isEmptyCell(v: MasterCell | undefined): boolean {
   return v === null || v === undefined || String(v).trim() === ''
 }
 
-/** 待定占位（用户在总表手工填的 TDB/TBD/待定）视同可填充：真报价到了就替换 */
+/**
+ * 待定占位（用户在总表手工填的 TDB/TBD/待定）视同可填充：真报价到了就替换；
+ * 套件零件行自动写的没报原因（「未报」「没优势」「只报1/5件」等，kitTotal.ts）也一样
+ */
 function isFillableCell(v: MasterCell | undefined): boolean {
-  return isEmptyCell(v) || /^(tdb|tbd|待定)$/i.test(String(v).trim())
+  return isEmptyCell(v) || /^(tdb|tbd|待定)$/i.test(String(v).trim()) || isKitReasonLabel(v)
 }
 
 /** 材料等价（跨中英/空格/连字符）：'殷钢 36'≠'invar-36'，但 'SS 416'≈'SS-416'、'6061'≈'AL 6061'子串不算 —— 仅归一化后全等 */

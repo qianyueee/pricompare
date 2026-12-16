@@ -1,5 +1,5 @@
 import { KK_COL, KK_VENDOR_COLS } from '../export/kkLayout'
-import { isKitTotalRow, parseKitSpec, type KitMember } from './kitSpec'
+import { isKitReasonLabel, isKitTotalRow, parseKitSpec, type KitMember } from './kitSpec'
 import { isDataRow, isPlaceholderRow, withCells, type MasterCell, type MasterData, type MasterRow } from './model'
 import { quoteEaFor } from './quoteEa'
 
@@ -10,17 +10,21 @@ import { quoteEaFor } from './quoteEa'
  * 如「20261206 X（1/3）」和「20261206 X（2/3）」、「20261207 Marc」和「20261207 Marc 补充」）：零件先在本批找，本批没有再去兄弟批次找。
  * AE 里标了 [客供] [外购] [不含] 的零件不算进合计，也不算缺项。
  *
- * - 各家供应商列（I–N、AG）：这家把每个零件都报了数字价 → Σ 单价 × 每套用量（保留两位小数）；
- *   只报了一部分 → 写「缺N项」（不是数字，不参与比价和平均）；一个数字价都没有：各零件都写的同一句话（如「无」）就照写，否则空着。
- * - H Quote (each)：每个零件的 H × 每套用量，加起来（Tony 按 H 报价，套件价就是各零件报价之和）；有零件还没有 H → 「缺N项」。
- * - U Quote (EA)：每个零件按 H 和它自己的清洗等级算出的对客价 × 每套用量，加起来（各零件等级不同，不能拿合计的 H 再套一个系数）。
+ * - 各家供应商列（I–N、AG）：这家报了数字价的零件 Σ 单价 × 每套用量（保留两位小数）。只报了一部分也直接写已报部分的总价
+ *   （Zane 2026-12-16「总计那里直接写有报价的总价」，以前写「缺N项」）；没报的零件在零件行那一格写原因（见下）。
+ *   一个数字价都没有：各零件都写的同一句话（如「无」「没优势」）就照写，否则空着。
+ * - H Quote (each)：有 H 的零件 H × 每套用量，加起来（Tony 按 H 报价，套件价就是各零件报价之和）。
+ * - U Quote (EA)：有 H 的零件按 H 和它自己的清洗等级算出的对客价 × 每套用量，加起来（各零件等级不同，不能拿合计的 H 再套一个系数）。
  *   导出时这一格写数值，不写公式。
  * - V 报价单号：用到的零件行都是同一个单号就照抄，否则空着。
  * 其余格（B–G、AD、AE 等）不动。每次总表有改动都重算一遍（ops.ts），合计行永远跟着零件行走。
  *
- * 「缺N项」的格子另有已报小计和缺项原因（kitBreakdown，Zane 2026-12-16 选的「只显示已报小计」）：只在网页上显示（灰字小计 + 悬停明细），
- * 不写进总表、不导出。缺项原因按零件行 AD 里这家的备注归类（价格没优势、外购/客供、做不了、报价单空着），
- * 还有「只报了别的数量档」「写了无」「这一组没询这个零件」等；总成行（套件料号自己那一行）另报的装配/配件费也列出来，不加进合计。
+ * 没报的零件写原因（Zane 2026-12-16「如果没报价，直接在相应价格格子中写上没优势、外购件等」）：零件行这家的价格格空着时，
+ * 按零件行 AD 里这家的备注写「没优势」「外购件」「客供」「做不了」「不报」；这家报了这个零件别的数量档 →「只报1/5件」；
+ * 报价单这项空着，或这家报了套件里别的零件、这项没报也没说原因 →「未报」；备注说了别的 →「见备注」。
+ * AE 标了 [外购] [客供] 的零件，报了套件的那几家写「外购件」「客供」。只写空格或原来就是这些字的格，人填的字和价格不动；
+ * 之后真报了价，并入报价照样填进去（merge.ts 把这些字当空格）。
+ * 合计格悬停时另有明细（kitBreakdown）：已报几项、没报的各是什么原因（含原话）、总成行（套件料号自己那一行）另报的装配/配件费（不加进合计）。
  *
  * 某一档套数用零件的哪一行（零件行的 G 有的写套数、有的写件数 = 套数 × 每套用量）：
  *   1. 每套用量 > 1、零件各档数量和套件各档套数正好一样 → 这个零件的 G 写的是套数，取 G = 套数；
@@ -65,8 +69,6 @@ const round2 = (n: number): number => Math.round(n * 100) / 100
 
 const textOf = (v: MasterCell | undefined): string => (v === null || v === undefined ? '' : String(v).trim())
 
-export const missingText = (n: number): string => `缺${n}项`
-
 /** 7850 → 7,850；1365.04 → 1,365.04 */
 export function fmtMoney(n: number): string {
   const r = round2(n)
@@ -104,19 +106,15 @@ function pickMemberRow(
 /** 一列的合计：all 是每个零件（用到的行的这一格，没找到行为 undefined）和每套用量 */
 function sumColumn(items: readonly { v: MasterCell | undefined; per: number }[]): MasterCell {
   let sum = 0
-  let missing = 0
   let any = false
   for (const { v, per } of items) {
     const p = priceOf(v)
-    if (p === null) {
-      missing++
-      continue
-    }
+    if (p === null) continue
     any = true
     sum += p * per
   }
-  if (any) return missing === 0 ? round2(sum) : missingText(missing)
-  // 一个数字价都没有：各零件都写的同一句话（如「无」）就照写
+  if (any) return round2(sum)
+  // 一个数字价都没有：各零件都写的同一句话（如「无」「没优势」）就照写
   const texts = items.map(({ v }) => textOf(v))
   if (texts.length > 0 && texts[0] && texts.every((t) => t === texts[0])) return texts[0]
   return null
@@ -134,7 +132,7 @@ export interface KitMissing {
   note?: string
 }
 
-/** 「缺N项」那一格的明细 */
+/** 只报了一部分零件的那一格的明细 */
 export interface KitColumnInfo {
   col: number
   /** ZTL / HC / … / H */
@@ -156,7 +154,7 @@ export interface KitOwnRowPrice {
 }
 
 export interface KitRowInfo {
-  /** 显示「缺N项」的列（供应商列和 H）的已报小计和缺项原因 */
+  /** 只报了一部分零件的列（供应商列和 H）：已报小计和缺项原因 */
   cols: KitColumnInfo[]
   /** AE 里标了 [客供] [外购] [不含]、不算进合计的零件 */
   excluded: { pn: string; per: number; tag: string }[]
@@ -253,7 +251,11 @@ class KitIndex {
     const picked = members.map((m, i) => pickMemberRow(memberRows[i]!, m.per, kitQty, tierIdx, tiers))
     const kitPn = textOf(kitRow.cells[KK_COL.pn])
     const ownRow = kitPn ? pickMemberRow(this.groupRows(kitPn, batch), 1, kitQty, tierIdx, tiers) : null
-    return { all, members, memberRows, picked, ownRow }
+    // AE 标了 [外购] [客供] 的零件用到的行（零件行那一格写「外购件」「客供」）
+    const tagged = all
+      .filter((m) => m.tag !== undefined)
+      .map((m) => ({ tag: m.tag!, row: pickMemberRow(this.groupRows(m.pn, batch), m.per, kitQty, tierIdx, tiers) }))
+    return { all, members, memberRows, picked, ownRow, tagged }
   }
 }
 
@@ -266,16 +268,17 @@ function totalCells(members: readonly KitMember[], picked: readonly (MasterRow |
     out.set(col, sumColumn(members.map((m, i) => ({ v: picked[i]?.cells[col], per: m.per }))))
   }
   out.set(KK_COL.quoteEach, sumColumn(members.map((m, i) => ({ v: picked[i]?.cells[KK_COL.quoteEach], per: m.per }))))
-  // U：每个零件按自己的清洗等级算对客价，再加起来；有一个算不出就空着
+  // U：每个零件按自己的清洗等级算对客价，再加起来；算不出的（还没有 H）不算，一个都没有就空着
   let usd = 0
-  let usdOk = members.length > 0
+  let usdAny = false
   members.forEach((m, i) => {
     const r = picked[i]
     const v = r ? quoteEaFor(r.cells).value : null
-    if (v === null) usdOk = false
-    else usd += v * m.per
+    if (v === null) return
+    usdAny = true
+    usd += v * m.per
   })
-  out.set(KK_COL.quoteEa, usdOk ? round2(usd) : null)
+  out.set(KK_COL.quoteEa, usdAny ? round2(usd) : null)
   const vs = [...new Set(picked.map((r) => textOf(r?.cells[KK_COL.quoteNo])))]
   out.set(KK_COL.quoteNo, vs.length === 1 && vs[0] ? (picked[0]!.cells[KK_COL.quoteNo] ?? null) : null)
   return out
@@ -306,12 +309,12 @@ function missingReason(
   if (!picked) return withNote('没有这一档的行')
   const t = textOf(picked.cells[col])
   if (note) return withNote(classifyNote(note))
-  if (t) return { ...base, reason: `写了「${t}」` }
+  if (t && !isKitReasonLabel(t)) return { ...base, reason: `写了「${t}」` }
   return { ...base, reason: '没有这家的价，备注里也没写原因' }
 }
 
 /**
- * 每个套件合计行的已报小计和缺项原因（网页上显示用，不写进总表）：原表行号 → 明细。
+ * 每个套件合计行的已报小计和缺项原因（网页上悬停显示用，不写进总表）：原表行号 → 明细。
  */
 export function kitBreakdown(rows: readonly MasterRow[]): Map<number, KitRowInfo> {
   const out = new Map<number, KitRowInfo>()
@@ -333,7 +336,7 @@ export function kitBreakdown(rows: readonly MasterRow[]): Map<number, KitRowInfo
           quoted++
         } else missing.push(missingReason(m, col, label, picked[k] ?? null, memberRows[k]!))
       })
-      // 只有「缺N项」的格子才有明细：这家至少报了一项、又缺了几项
+      // 只有报了一部分的格子才有明细：这家至少报了一项、又缺了几项
       if (quoted === 0 || missing.length === 0) continue
       cols.push({ col, label, subtotal: round2(subtotal), quoted, count: members.length, missing })
     }
@@ -361,10 +364,10 @@ export function kitCellTip(info: KitRowInfo | undefined, col: number): string {
   const lines: string[] = []
   const c = info.cols.find((x) => x.col === col)
   if (c) {
-    lines.push(`${c.label} 已报 ${c.quoted}/${c.count} 项，小计 ${fmtMoney(c.subtotal)}（缺的 ${c.missing.length} 项不在里面）`)
+    lines.push(`${c.label} 报了 ${c.quoted}/${c.count} 项，合计 ${fmtMoney(c.subtotal)} 只加了报了的；没报的 ${c.missing.length} 项：`)
     for (const m of c.missing) {
       const note = m.note && m.note.length > 60 ? `${m.note.slice(0, 60)}…` : m.note
-      lines.push(`· 缺 ${m.pn}${m.per !== 1 ? `×${m.per}` : ''}：${m.reason}${note ? `（原话：${note}）` : ''}`)
+      lines.push(`· ${m.pn}${m.per !== 1 ? `×${m.per}` : ''}：${m.reason}${note ? `（原话：${note}）` : ''}`)
     }
   }
   if (info.excluded.length) lines.push(`不含：${info.excluded.map((x) => `${x.pn}（${x.tag}）`).join('、')}`)
@@ -373,15 +376,95 @@ export function kitCellTip(info: KitRowInfo | undefined, col: number): string {
   return lines.join('\n')
 }
 
+// ---------------------------------------------------------------- 没报的零件格写原因
+
+const DECLINE_LABELS = ['没优势', '外购件', '客供', '做不了', '不报']
+
+/** 同一格被几个合计行算到、原因不一样时取靠前的：说了不报的 > 只报了别的档 > 未报 > 见备注 */
+const labelRank = (l: string): number =>
+  DECLINE_LABELS.includes(l) ? 0 : l.startsWith('只报') ? 1 : l === '未报' ? 2 : 3
+
+/**
+ * 这家没报这个零件（这一档）时，零件行那一格写什么；不写为 null。
+ * active = 这家报了这个套件里至少一个零件（回过价了），这项又没报也没说原因 →「未报」
+ */
+function reasonLabel(
+  col: number,
+  header: string,
+  picked: MasterRow,
+  rows: readonly MasterRow[],
+  active: boolean,
+): string | null {
+  // 这家的备注：先看这一行的，再看这个零件别的（也没报价的）行的
+  const note =
+    vendorNote(picked.cells[KK_COL.comment], header) ||
+    rows
+      .filter((r) => r !== picked && priceOf(r.cells[col]) === null)
+      .map((r) => vendorNote(r.cells[KK_COL.comment], header))
+      .find(Boolean) ||
+    ''
+  const cls = note ? classifyNote(note) : ''
+  if (cls === '价格没优势') return '没优势'
+  if (cls === '外购/客供') return /客供|客户提供/.test(note) ? '客供' : '外购件'
+  if (cls === '做不了/不报') return /做不了|无法|不会做|没做过/.test(note) ? '做不了' : '不报'
+  const tiers = [
+    ...new Set(
+      rows
+        .filter((r) => r !== picked && priceOf(r.cells[col]) !== null)
+        .map((r) => qtyOf(r.cells[KK_COL.qty]))
+        .filter((q): q is number => q !== null),
+    ),
+  ].sort((a, b) => a - b)
+  if (tiers.length) return tiers.length <= 3 ? `只报${tiers.join('/')}件` : '只报别的档'
+  if (cls === '报价单空着') return '未报'
+  if (note) return '见备注'
+  return active ? '未报' : null
+}
+
+/** 能写原因的格：空着，或原来就是自动写的原因 */
+const labelSlot = (v: MasterCell | undefined): boolean => textOf(v) === '' || isKitReasonLabel(v)
+
+/** 各零件行要写的原因：行号 → 列 → 原因（null = 原来写的原因已经不对了，清掉） */
+function reasonLabels(rows: readonly MasterRow[], kitIdx: readonly number[], index: KitIndex): Map<number, Map<number, string | null>> {
+  const pos = new Map<MasterRow, number>()
+  rows.forEach((r, i) => pos.set(r, i))
+  const want = new Map<number, Map<number, string | null>>()
+  const put = (row: MasterRow, col: number, label: string | null) => {
+    const i = pos.get(row)
+    if (i === undefined) return
+    let m = want.get(i)
+    if (!m) want.set(i, (m = new Map()))
+    const cur = m.get(col)
+    if (cur === undefined || (label !== null && (cur === null || labelRank(label) < labelRank(cur)))) m.set(col, label)
+  }
+  for (const i of kitIdx) {
+    const { members, memberRows, picked, tagged } = index.resolve(rows[i]!)
+    for (const { col, header } of KK_VENDOR_COLS) {
+      const active = memberRows.some((rs) => rs.some((r) => priceOf(r.cells[col]) !== null))
+      members.forEach((_, k) => {
+        const r = picked[k]
+        if (r && labelSlot(r.cells[col])) put(r, col, reasonLabel(col, header, r, memberRows[k]!, active))
+      })
+      for (const t of tagged) {
+        if (!t.row || !labelSlot(t.row.cells[col])) continue
+        put(t.row, col, active && t.tag === '外购' ? '外购件' : active && t.tag === '客供' ? '客供' : null)
+      }
+    }
+  }
+  return want
+}
+
 /** 合计行现在的值和要写的值一样就不动（数字按两位小数比） */
 function sameCell(a: MasterCell | undefined, b: MasterCell): boolean {
   const x = a ?? null
   if (x === b) return true
+  if (b === null && textOf(x) === '') return true
   return typeof x === 'number' && typeof b === 'number' && Math.abs(x - b) < 0.005
 }
 
 /**
- * 重算总表里所有套件合计行。返回新总表（没有要改的格时原样返回同一个对象）和改了几格。
+ * 重算总表里所有套件合计行，并给零件行里没报的格写原因。返回新总表（没有要改的格时原样返回同一个对象）和改了几格。
+ * 先写原因、再算合计（合计里「各零件都写同一句话就照写」要看写完原因的格），所以连着算两遍结果一样。
  */
 export function refreshKitTotals(master: MasterData): { master: MasterData; changed: number } {
   const rows = master.rows
@@ -389,13 +472,10 @@ export function refreshKitTotals(master: MasterData): { master: MasterData; chan
   for (let i = 0; i < rows.length; i++) if (isKitTotalRow(rows[i]!)) kitIdx.push(i)
   if (kitIdx.length === 0) return { master, changed: 0 }
 
-  const index = new KitIndex(rows)
   let next: MasterRow[] | null = null
   let changed = 0
-  for (const i of kitIdx) {
-    const row = rows[i]!
-    const { members, picked } = index.resolve(row)
-    const want = totalCells(members, picked)
+  const write = (i: number, want: Iterable<[number, MasterCell]>) => {
+    const row = (next ?? rows)[i]!
     let cells: MasterCell[] | null = null
     for (const [col, v] of want) {
       if (sameCell(row.cells[col], v)) continue
@@ -407,6 +487,18 @@ export function refreshKitTotals(master: MasterData): { master: MasterData; chan
       next ??= [...rows]
       next[i] = withCells(row, cells)
     }
+  }
+
+  // 1. 零件行：没报的格写原因
+  const index = new KitIndex(rows)
+  for (const [i, cols] of reasonLabels(rows, kitIdx, index)) write(i, cols)
+
+  // 2. 合计行（按写完原因的零件行算）
+  const cur: readonly MasterRow[] = next ?? rows
+  const index2 = cur === rows ? index : new KitIndex(cur)
+  for (const i of kitIdx) {
+    const { members, picked } = index2.resolve(cur[i]!)
+    write(i, totalCells(members, picked))
   }
   return next ? { master: { ...master, rows: next }, changed } : { master, changed: 0 }
 }

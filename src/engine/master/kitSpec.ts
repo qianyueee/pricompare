@@ -66,3 +66,18 @@ export function parseKitSpec(v: MasterCell | undefined): KitMember[] {
 export function formatKitSpec(members: readonly KitMember[]): string {
   return `${KIT_MARK}：${members.map((m) => `${m.pn.trim()}×${m.per}${m.tag && KIT_EXCLUDE_TAGS.includes(m.tag) ? `[${m.tag}]` : ''}`).join(' + ')}`
 }
+
+/**
+ * 套件零件行里，供应商没报价的格自动写的原因（Zane 2026-12-16「没报价直接在相应价格格子中写上没优势、外购件等」，见 kitTotal.ts）。
+ * 只写在空格（或原来就是这些字）里；之后这家真报了价，并入报价时照样填进去（merge.ts 把它们当空格）。
+ */
+export const KIT_REASON_LABELS: readonly string[] = ['没优势', '外购件', '客供', '做不了', '不报', '未报', '见备注', '只报别的档']
+
+const TIER_LABEL_RE = /^只报[\d.]+(?:\/[\d.]+)*件$/
+
+/** 这一格是不是自动写的没报原因 */
+export function isKitReasonLabel(v: MasterCell | undefined): boolean {
+  if (typeof v !== 'string') return false
+  const s = v.trim()
+  return KIT_REASON_LABELS.includes(s) || TIER_LABEL_RE.test(s)
+}
