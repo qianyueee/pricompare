@@ -21,6 +21,7 @@ import {
   filterLabel,
   isConsolidatedBatch,
 } from '../utils/consolidated'
+import { displayOrder, type RowOrder } from '../utils/rowOrder'
 
 const ALL_EDIT_COLS = Array.from({ length: KK_COL_COUNT - 1 }, (_, i) => i + 1) // B..AH（A 列序号不参与清空）
 
@@ -90,6 +91,8 @@ export default function MainPage() {
   const [search, setSearch] = useState('')
   const [batchFilter, setBatchFilter] = useState('')
   const [showEmpty, setShowEmpty] = useState(false)
+  // 排列：同一零件的不同数量相邻（默认，和原来一样）/ 每批里相同数量档相邻（Zane 2026-12-18）；刷新页面回到默认
+  const [rowOrder, setRowOrder] = useState<RowOrder>('part')
   const [selected, setSelected] = useState<Set<number>>(() => new Set())
   const [selCols, setSelCols] = useState<Set<number>>(() => new Set())
   const [selRanges, setSelRanges] = useState<readonly CellRange[]>(NO_RANGES)
@@ -111,7 +114,7 @@ export default function MainPage() {
   // 筛选/搜索改变可见顺序 → 格区（按可见位置记录）作废
   useEffect(() => {
     setSelRanges(NO_RANGES)
-  }, [search, batchFilter, showEmpty])
+  }, [search, batchFilter, showEmpty, rowOrder])
 
   // 三种选区互斥：行 / 列 / 格区
   const toggleRow = useCallback((rowIndex: number) => {
@@ -206,19 +209,9 @@ export default function MainPage() {
         if (q && !searchHay(row).includes(q)) return false
         return true
       })
-    // 显示时最新批次在最上（按批次块倒序，批次内部保持原顺序）；导出仍按原表顺序
-    const data = filtered.filter((it) => isDataRow(it.row))
-    const empty = filtered.filter((it) => !isDataRow(it.row))
-    const blocks: { key: string; items: typeof data }[] = []
-    for (const it of data) {
-      const key = String(it.row.cells[1] ?? '').trim()
-      const last = blocks[blocks.length - 1]
-      if (last && last.key === key) last.items.push(it)
-      else blocks.push({ key, items: [it] })
-    }
-    blocks.reverse()
-    return [...blocks.flatMap((b) => b.items), ...empty]
-  }, [rows, search, batchFilter, showEmpty, consView])
+    // 显示时最新批次在最上（按批次块倒序）；批次内部按排列方式：原顺序（同零件相邻）或按数量档。导出仍按原表顺序
+    return displayOrder(filtered, rowOrder)
+  }, [rows, search, batchFilter, showEmpty, consView, rowOrder])
 
   // 事件回调里取最新可见序列（拖选/复制/清空都按显示顺序换算）
   const visibleRef = useRef(visible)
@@ -498,6 +491,37 @@ export default function MainPage() {
             </option>
           ))}
         </select>
+        <div
+          data-testid="row-order"
+          role="group"
+          title={
+            consView
+              ? 'Consolidated 视图按 PO 表的顺序排，不分数量档'
+              : '每批里的行怎么排：按零件 = 同一零件的不同数量挨在一起；按数量档 = 相同数量的行挨在一起（数量从小到大）'
+          }
+          className={`flex overflow-hidden rounded-lg border border-slate-300 bg-white text-xs ${consView ? 'opacity-50' : ''}`}
+        >
+          {(
+            [
+              ['part', '按零件'],
+              ['qty', '按数量档'],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              data-testid={`row-order-${value}`}
+              aria-pressed={rowOrder === value}
+              disabled={consView !== null}
+              onClick={() => setRowOrder(value)}
+              className={`px-2 py-1.5 disabled:cursor-not-allowed ${
+                rowOrder === value ? 'bg-slate-700 font-medium text-white' : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <input
           data-testid="search-input"
           value={search}
@@ -538,14 +562,14 @@ export default function MainPage() {
       <div className="text-[11px] text-slate-400">
         {readOnly ? (
           <>
-            最新批次显示在最上（导出仍按原顺序）· 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 ·
+            最新批次显示在最上（导出仍按原顺序）· 「按数量档」= 每批里相同数量的行排在一起 · 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 ·
             格子里的字可拖选、双击选中后 Ctrl+C 复制，拖出格子是选多格 · A 列选行、表头选列（都可拖选多个；再拖一段、再框一块都是接着加选）→ Ctrl+C 复制 ·
             选行后可「导出所选」单独导出这几行 · Esc 取消全部选中 ·
             供应商列绿色 = 本行最低价 · 选行后 Ctrl+B 进入 NEGO 比价 · 新报价会自动出现在表里
           </>
         ) : (
           <>
-            最新批次显示在最上（导出仍按原顺序）· 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 · 单击格子编辑（Enter 保存 / Esc 取消）·
+            最新批次显示在最上（导出仍按原顺序）· 「按数量档」= 每批里相同数量的行排在一起 · 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 · 单击格子编辑（Enter 保存 / Esc 取消）·
             格子里的字可拖选后 Ctrl+C 复制，拖出格子是选多格 ·
             A 列选行、表头选列（都可拖选多个；再拖一段、再框一块都是接着加选）→ Ctrl+C 复制 / Delete 清空 / 删除行按钮整行删除 / 导出所选 / Ctrl+Z 撤销 /
             Esc 取消全部选中 ·
