@@ -897,21 +897,21 @@ test('批次下拉的 Consolidated：只看表里的零件（批次写 PO 号）
   await expect(page.locator('[data-cell="0:1"]')).toHaveText('20261101 Alpha')
 })
 
-test('排列切换：默认同一零件的不同数量相邻，切到「按数量档」每批里相同数量相邻', async ({ page }) => {
+test('排列切换：默认同一零件的不同数量相邻，切到「按数量档」每批里各零件同一档相邻', async ({ page }) => {
   const { KK_HEADERS } = await import('../src/engine/export/kkLayout')
   const wb = new ExcelJS.Workbook()
   const ws = wb.addWorksheet('KK询价汇总')
   ws.getRow(1).values = [...KK_HEADERS]
-  // [批次, P/N, 数量]
+  // [批次, P/N, 数量]；2000002 一套用 2 件，数量 2/10/20 对应 1/5/10 套
   const data: [string, string, number][] = [
-    ['20261201 Old', '1000001-000', 5], // 0
-    ['20261201 Old', '1000001-000', 1], // 1
+    ['20261201 Old', '1000001-000', 1], // 0
+    ['20261201 Old', '1000001-000', 5], // 1
     ['20261210 New', '2000001-000', 1], // 2
     ['20261210 New', '2000001-000', 5], // 3
     ['20261210 New', '2000001-000', 10], // 4
-    ['20261210 New', '2000002-000', 1], // 5
-    ['20261210 New', '2000002-000', 5], // 6
-    ['20261210 New', '2000002-000', 10], // 7
+    ['20261210 New', '2000002-000', 2], // 5
+    ['20261210 New', '2000002-000', 10], // 6
+    ['20261210 New', '2000002-000', 20], // 7
   ]
   data.forEach(([batch, pn, qty], i) => {
     const r = ws.getRow(2 + i)
@@ -940,10 +940,10 @@ test('排列切换：默认同一零件的不同数量相邻，切到「按数�
   await expect(page.getByTestId('row-order-part')).toHaveAttribute('aria-pressed', 'true')
   await expect.poll(order).toEqual([2, 3, 4, 5, 6, 7, 0, 1])
 
-  // 按数量档：每批里 1 件的、5 件的、10 件的各自挨着；批次先后不变
+  // 按数量档：每批里先是各零件的第 1 档（1 件、2 件），再第 2 档、第 3 档；批次先后不变
   await page.getByTestId('row-order-qty').click()
   await expect(page.getByTestId('row-order-qty')).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(order).toEqual([2, 5, 3, 6, 4, 7, 1, 0])
+  await expect.poll(order).toEqual([2, 5, 3, 6, 4, 7, 0, 1])
 
   // 复制选中的行按看到的顺序
   await page.locator('[data-cell="5:0"]').click()
@@ -957,7 +957,7 @@ test('排列切换：默认同一零件的不同数量相邻，切到「按数�
         .filter(Boolean)
         .map((line) => line.split('\t').slice(2, 6).join(' ')),
     )
-    .toEqual(['2000002-000  PLATE 1', '2000001-000  PLATE 5'])
+    .toEqual(['2000002-000  PLATE 2', '2000001-000  PLATE 5'])
   await page.keyboard.press('Escape')
 
   // 选一批、搜索也照样按数量档排
@@ -965,7 +965,7 @@ test('排列切换：默认同一零件的不同数量相邻，切到「按数�
   await expect.poll(order).toEqual([2, 3, 4])
   await page.getByTestId('search-input').fill('')
   await page.getByTestId('batch-filter').selectOption('20261201 Old')
-  await expect.poll(order).toEqual([1, 0])
+  await expect.poll(order).toEqual([0, 1])
 
   // 切回按零件
   await page.getByTestId('batch-filter').selectOption('')

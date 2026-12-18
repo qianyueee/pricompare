@@ -1,29 +1,35 @@
-import { isDataRow, type MasterRow } from '@engine/index'
+import { isDataRow, isKitTotalRow, type MasterRow } from '@engine/index'
 
 /**
  * 汇总页主表的排列方式（只改显示，导出、数据仍按原表顺序）：
  * - part：同一零件的不同数量挨在一起（原表顺序，默认）
- * - qty：每批里相同数量档的行挨在一起（数量从小到大，同一数量里按原来的零件顺序）
+ * - qty：每批里同一数量档的行挨在一起：先是各零件的第 1 档，再第 2 档…；同一档里按原来的零件顺序
  */
 export type RowOrder = 'part' | 'qty'
 
-/** G 列数量：数字，或开头是数字的文本（"10"、"10 pcs"）；取不出为 null */
-export function qtyOf(row: MasterRow): number | null {
-  const v = row.cells[6]
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null
-  if (typeof v !== 'string') return null
-  const m = /^\s*(\d+(?:\.\d+)?)/.exec(v.replace(/[,，]/g, ''))
-  return m ? Number(m[1]) : null
+/** 同一零件：P/N（没有时用描述）；套件合计行和同号的零件行分开算 */
+function partKey(row: MasterRow, index: number): string {
+  const pn = String(row.cells[3] ?? '').trim().toUpperCase()
+  const desc = String(row.cells[5] ?? '').trim().toUpperCase()
+  const base = pn ? `pn:${pn}` : desc ? `desc:${desc}` : `row:${index}`
+  return isKitTotalRow(row) ? `kit:${base}` : base
 }
 
-/** 一批里的行按数量档排：数量小的在前，同一数量保持原顺序（零件顺序、套件合计行在最后）；没数量的放在这一批最后 */
-function byQty<T extends { row: MasterRow }>(items: T[]): T[] {
+/**
+ * 一批里的行按数量档排。档 = 这个零件在这一批里的第几个数量（按原表出现的先后）：
+ * 套件里一套用 2 件的零件数量是 20/30/50，和整套 10/15/25 照样各归第 1、2、3 档；
+ * 只有一个数量的零件算第 1 档。同一档里保持原顺序（零件顺序，套件合计行在这一档最后）。
+ */
+function byTier<T extends { row: MasterRow; index: number }>(items: T[]): T[] {
+  const seen = new Map<string, number>()
   return items
-    .map((it, i) => ({ it, i, q: qtyOf(it.row) }))
-    .sort((a, b) => {
-      if (a.q === null || b.q === null) return a.q === b.q ? a.i - b.i : a.q === null ? 1 : -1
-      return a.q - b.q || a.i - b.i
+    .map((it, i) => {
+      const key = partKey(it.row, it.index)
+      const tier = seen.get(key) ?? 0
+      seen.set(key, tier + 1)
+      return { it, i, tier }
     })
+    .sort((a, b) => a.tier - b.tier || a.i - b.i)
     .map((x) => x.it)
 }
 
@@ -31,7 +37,10 @@ function byQty<T extends { row: MasterRow }>(items: T[]): T[] {
  * 汇总页的显示顺序：最新批次在最上（按批次块倒序，B 列相同且相连的行算一块），
  * 块内按 order 排；空行（显示空行时）放最后。items 按原表顺序传入。
  */
-export function displayOrder<T extends { row: MasterRow }>(items: readonly T[], order: RowOrder = 'part'): T[] {
+export function displayOrder<T extends { row: MasterRow; index: number }>(
+  items: readonly T[],
+  order: RowOrder = 'part',
+): T[] {
   const data = items.filter((it) => isDataRow(it.row))
   const empty = items.filter((it) => !isDataRow(it.row))
   const blocks: { key: string; items: T[] }[] = []
@@ -42,5 +51,5 @@ export function displayOrder<T extends { row: MasterRow }>(items: readonly T[], 
     else blocks.push({ key, items: [it] })
   }
   blocks.reverse()
-  return [...blocks.flatMap((b) => (order === 'qty' ? byQty(b.items) : b.items)), ...empty]
+  return [...blocks.flatMap((b) => (order === 'qty' ? byTier(b.items) : b.items)), ...empty]
 }
