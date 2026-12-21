@@ -5,6 +5,7 @@
 // Zane 11-15：Tony 的 PO 价都是含税价，所以带出来的单价 = 含税单价 ÷ (1 + 税率)，四舍五入到分。
 // Zane 12-15：可以选单价用税前价（未税，默认）还是税后价（含税，直接用 PO 上的含税单价，总计就是含税价、不出含税总计那一行），
 // 用税前价时还可以选要不要「含税总计」那一行。两个选项跟供方一起记下来，下次同一家自动带出。
+// Zane 12-21：新做的单条款最后有一句单价含税还是未税（服务器按 price_terms 加），切换税前价/税后价时那句跟着换。
 // 版式是 Zane 11-15 晚上定稿的正式单据：只用黑白灰，左上 logo、右边「采购订单」，标题和双方名称思源宋体、其余等线，
 // 底部双方只有盖章和日期（需方日期 = 订单日期，供方空着），需方默认盖公章。logo 和公章只放 Mac 的 data/assets/，网页上可以换图。
 // 用 app.js 里的 state、$、esc、postJSON、store、NAME_KEY、load 等。
@@ -115,9 +116,24 @@ function setPriceMode(mode) {
     return;
   }
   p.lines.forEach((l) => (l.price = purConvert(l, mode, rate)));
+  p.terms = swapPriceTerm(p.terms, mode);
   p.price_mode = mode;
   renderPurchase();
   purMsg(mode === 'incl' ? `单价换成税后价（含 ${rate}% 税），总计就是含税价` : `单价换成税前价（未税，税率 ${rate}%）`);
+}
+
+// 条款里说明单价含不含税的那句换成这种单价的（只换原来那句；用户删掉了就不再加）
+function swapPriceTerm(terms, mode) {
+  const pt = purCfg().price_terms || {};
+  const want = String(pt[mode] || '').trim();
+  const other = String(pt[mode === 'incl' ? 'ex' : 'incl'] || '').trim();
+  if (!other) return terms;
+  const rows = String(terms || '').split('\n');
+  const i = rows.findIndex((t) => t.trim() === other);
+  if (i < 0) return terms;
+  if (want && !rows.some((t) => t.trim() === want)) rows[i] = want;
+  else rows.splice(i, 1);
+  return rows.join('\n');
 }
 
 function findPurVendor(name) {

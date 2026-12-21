@@ -144,6 +144,34 @@ class BuildTest(unittest.TestCase):
         d = purchase.draft(ORDER, {**CFG, "price_mode": "incl"}, [], "2026-11-16")  # 没记过的供方按配置
         self.assertEqual((d["price_mode"], d["show_taxed"], d["lines"][0]["price"]), ("incl", False, "226"))
 
+    def test_price_term(self):
+        # Zane 12-21：新做的单条款最后一句说明单价含税还是未税，跟着这家供方的单价选项
+        d = purchase.draft(ORDER, CFG, VENDORS, "2026-11-16")
+        self.assertEqual(d["terms"][-1], "价格说明：以上单价均为未税价。")
+        self.assertEqual(len(d["terms"]), len(CFG["terms"]) + 1)
+        d = purchase.draft(ORDER, CFG, [{**VENDORS[0], "price_mode": "incl", "show_taxed": False}], "2026-11-16")
+        self.assertEqual(d["terms"][-1], "价格说明：以上单价均为含税价。")
+        self.assertNotIn("价格说明：以上单价均为未税价。", d["terms"])
+        # 换模式：换掉另一种的那句，已经有的不重复加
+        t = purchase.with_price_term(["甲：一", "价格说明：以上单价均为未税价。", "乙：二"], "incl", CFG)
+        self.assertEqual(t, ["甲：一", "乙：二", "价格说明：以上单价均为含税价。"])
+        self.assertEqual(purchase.with_price_term(t, "incl", CFG), t)
+        # 配置里写空 = 不加
+        d = purchase.draft(ORDER, {**CFG, "price_terms": {"incl": "", "ex": ""}}, VENDORS, "2026-11-16")
+        self.assertEqual(len(d["terms"]), len(CFG["terms"]))
+
+    def test_price_terms_config(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "purchase.json").write_text(json.dumps({"price_terms": {"ex": "  价格：不含税。 ", "incl": None, "x": "y"}},
+                                                          ensure_ascii=False), encoding="utf-8")
+            cfg = purchase.load_config(tmp)
+            self.assertEqual(cfg["price_terms"], {"ex": "价格：不含税。", "incl": "价格说明：以上单价均为含税价。"})
+            (tmp / "purchase.json").write_text(json.dumps({"price_terms": "坏的"}), encoding="utf-8")
+            self.assertEqual(purchase.load_config(tmp)["price_terms"], purchase.DEFAULT_CONFIG["price_terms"])
+        finally:
+            shutil.rmtree(tmp)
+
     def test_bad_input(self):
         orders = {"90010|凯阔": ORDER}
         for kw, msg in ((dict(key="nope|x"), "找不到"), (dict(no="PO 1"), "订单编号"), (dict(date=""), "订单日期"),
@@ -277,6 +305,7 @@ class PurchaseApiTest(unittest.TestCase):
         self.assertEqual(o["purchased"], [{"no": "PO-90010", "date": "2026-11-16"}])
         self.assertEqual(o["history"][0]["action"], "purchase")
         self.assertEqual(orders_doc["meta"]["purchase"]["vendors"][0]["name"], "某某甲厂精密有限公司")
+        self.assertEqual(orders_doc["meta"]["purchase"]["price_terms"]["incl"], "价格说明：以上单价均为含税价。")
         # 同号再存不重复记跟进
         r, doc = self.post({"by": "小王", "purchase": payload(date="2026-11-17")})
         self.assertEqual(r.status, 200, doc)
