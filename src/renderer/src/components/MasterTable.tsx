@@ -297,12 +297,16 @@ const MasterRowView = memo(function MasterRowView({
             ) : c === 0 && selected ? (
               '✓'
             ) : c === KK_COL.name && poTag ? (
-              <>
-                {cellText(v)}
-                <span data-testid="po-tag" className="ml-1 rounded bg-emerald-100 px-1 text-[10px] font-medium text-emerald-800">
+              // 批次名长的时候截短批次名（…），PO 号标签一直露在格子里（整批次名在提示里）
+              <div className="flex min-w-0 items-center">
+                <span className="min-w-[3em] truncate">{cellText(v)}</span>
+                <span
+                  data-testid="po-tag"
+                  className="ml-1 shrink-0 rounded bg-emerald-100 px-1 text-[10px] font-medium text-emerald-800"
+                >
                   {poTag}
                 </span>
-              </>
+              </div>
             ) : (
               cellText(v)
             )}

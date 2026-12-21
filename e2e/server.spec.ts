@@ -66,6 +66,17 @@ test('网页版连服务：导入、改格存到服务、后台并入实时出�
   await page.reload()
   await expect(page.locator('[data-cell="0:1"] [data-testid=po-tag]')).toHaveText('PO40001 ZTL')
   await expect(page.locator('[data-testid=batch-filter] option', { hasText: `${String(first[1]).trim()} PO40001 ZTL` })).toHaveCount(1)
+  // 批次名很长时截短批次名，PO 号标签整个露在格子里；撤销改回原批次名
+  const batchCell = page.locator('[data-cell="0:1"]')
+  await batchCell.click()
+  await page.getByTestId('cell-editor').fill(`${String(first[1]).trim()} ${'0994325-003 '.repeat(8)}(1/3)`)
+  await page.getByTestId('cell-editor').press('Enter')
+  await expect(batchCell.getByTestId('po-tag')).toHaveText('PO40001 ZTL')
+  const cellBox = (await batchCell.boundingBox())!
+  const tagBox = (await batchCell.getByTestId('po-tag').boundingBox())!
+  expect(tagBox.x + tagBox.width).toBeLessThanOrEqual(cellBox.x + cellBox.width)
+  await page.getByTestId('undo-btn').click()
+  await expect.poll(async () => (await serverMaster(request)).master?.rows[0]?.cells[1]).toBe(first[1])
 
   // Tony 经公司域名（Cloudflare 通道端口）打开：先输密码，进去只读，看不到 O、P、Q、S 列
   const tonyCtx = await browser.newContext({ baseURL: TUNNEL, permissions: ['clipboard-read', 'clipboard-write'] })
