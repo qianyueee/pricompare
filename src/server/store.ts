@@ -9,6 +9,8 @@ import type {
   MasterSnapshot,
   OpRecord,
   OpsSince,
+  PoTagEntry,
+  PoTagsFile,
   PostOpResponse,
   ServerStoreKey,
   VersionEvent,
@@ -22,7 +24,32 @@ import type {
  *   history/YYYY-MM.jsonl 每次操作一行：谁、何时、改了什么、怎么撤销
  *   snapshots/master-YYYYMMDD.json 每天第一次改动前的整表，误操作时可回到当天开头
  *   access/YYYY-MM.jsonl  网页访问记录（打开网页、登录、导出，见 access.ts），保留 13 个月
+ *   po-tags.json         已下给供应商的 PO（Mac 上 po_tags.py 每小时写，服务只读，批次后面标 PO 号用）
  */
+
+const PO_TAGS_FILE = 'po-tags.json'
+
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '')
+
+/** po-tags.json 只留认得的字段（格式不对的条目跳过） */
+export function normalizePoTags(raw: unknown): PoTagsFile {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const pos: PoTagEntry[] = []
+  for (const e of Array.isArray(obj.pos) ? obj.pos : []) {
+    if (!e || typeof e !== 'object') continue
+    const r = e as Record<string, unknown>
+    const po = str(r.po)
+    const vendor = str(r.vendor)
+    const pns = (Array.isArray(r.pns) ? r.pns : []).map(str).filter(Boolean)
+    if (!po || !vendor || pns.length === 0) continue
+    const vendorName = str(r.vendorName)
+    pos.push({ po, vendor, ...(vendorName ? { vendorName } : {}), date: str(r.date), pns })
+  }
+  const out: PoTagsFile = { pos }
+  if (str(obj.generatedAt)) out.generatedAt = str(obj.generatedAt)
+  if (str(obj.since)) out.since = str(obj.since)
+  return out
+}
 
 /** 内存里保留的最近操作条数，供网页端增量追上 */
 const OP_LOG_LIMIT = 500
@@ -243,6 +270,15 @@ export class DataStore {
 
   getMasterFile(): Promise<MasterFile | null> {
     return readJson<MasterFile>(join(this.dir, 'master-file.json'))
+  }
+
+  /** 已下给供应商的 PO（po_tags.py 写的 po-tags.json，每次现读；没有或坏了就当空的） */
+  async getPoTags(): Promise<PoTagsFile> {
+    try {
+      return normalizePoTags(await readJson<unknown>(join(this.dir, PO_TAGS_FILE)))
+    } catch {
+      return { pos: [] }
+    }
   }
 
   private storePath(key: ServerStoreKey): string {

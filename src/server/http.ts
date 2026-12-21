@@ -217,6 +217,7 @@ export function createHandler(opts: HandlerOptions) {
       const version = await store.importMaster(body.master, body.file, { user: caller.user, source }, randomUUID())
       return sendJson(res, 200, { version })
     }
+    if (path === '/api/po-tags' && method === 'GET') return sendJson(res, 200, await store.getPoTags())
     if (path === '/api/history' && method === 'GET') {
       const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 500)
       return sendJson(res, 200, await store.history(limit))

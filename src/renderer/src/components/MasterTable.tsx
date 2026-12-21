@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { KK_COL, KK_VENDOR_COLS, colLetter, isKitTotalRow, isKkVendorCol } from '@engine/index'
+import { KK_COL, KK_VENDOR_COLS, colLetter, isKitTotalRow, isKkVendorCol, withCells } from '@engine/index'
 import type { MasterRow } from '@engine/index'
 import { api } from '../api'
 import { useSession } from '../store/session'
@@ -26,6 +26,9 @@ const COL_WIDTHS = [
   44, 128, 44, 118, 46, 220, 52, 76, 72, 72, 72, 72, 64, 64, 72, 60,
   62, 66, 70, 60, 68, 108, 150, 110, 130, 82, 82, 92, 60, 170, 80, 92, 64, 72,
 ]
+
+/** B 列批次后面标了 PO 号时最多放宽到这么宽（再长省略号截断，悬停看全文） */
+const BATCH_COL_MAX = 256
 
 /** 冻结列（A–D） */
 const STICKY_COUNT = 4
@@ -202,6 +205,8 @@ interface RowProps {
   onFinishEdit: (rowIndex: number, col: number, value: string | null) => void
   /** 批次列显示的是 PO 号（Consolidated 视图的询价行）时，总表里原来的批次：提示里给出，编辑时用它 */
   batchNote?: string
+  /** 这一行已下的 PO（「PO44xxx ZTL」，几张用 / 连），标在批次后面 */
+  poTag?: string
 }
 
 const MasterRowView = memo(function MasterRowView({
@@ -216,6 +221,7 @@ const MasterRowView = memo(function MasterRowView({
   stickyLeft,
   onFinishEdit,
   batchNote,
+  poTag,
 }: RowProps) {
   const spans = parseSpans(rangeSpans)
   // 供应商列最低价高亮（≥2 家有数值才标）
@@ -252,9 +258,9 @@ const MasterRowView = memo(function MasterRowView({
                 : kit && c !== KK_COL.name && c !== KK_COL.comment2
                   ? `套件合计：各零件单价 × 每套用量加起来（按本组零件行自动算，零件报价变了跟着变；「缺N项」= 这家有 N 个零件没报数字价）。组成见 AE 列。${cellText(v) ? `\n${cellText(v)}` : ''}`
                 : c === KK_COL.name && batchNote !== undefined
-                  ? `PO ${cellText(v)} · 询价批次 ${batchNote}（双击显示整批）`
+                  ? `PO ${cellText(v)} · 询价批次 ${batchNote}（双击显示整批）${poTag ? `\n已下单：${poTag}` : ''}`
                   : c === KK_COL.name && cellText(v)
-                    ? `${cellText(v)}（双击显示整批）`
+                    ? `${cellText(v)}（双击显示整批）${poTag ? `\n已下单：${poTag}（zill@ 里发给供应商的 PO）` : ''}`
                     : cellText(v)
             }
             style={isSticky ? { position: 'sticky', left: stickyLeft[c], zIndex: 1 } : undefined}
@@ -290,6 +296,17 @@ const MasterRowView = memo(function MasterRowView({
               />
             ) : c === 0 && selected ? (
               '✓'
+            ) : c === KK_COL.name && poTag ? (
+              // 批次名长的时候截短批次名（…），PO 号标签一直露在格子里（整批次名在提示里）
+              <div className="flex min-w-0 items-center">
+                <span className="min-w-[3em] truncate">{cellText(v)}</span>
+                <span
+                  data-testid="po-tag"
+                  className="ml-1 shrink-0 rounded bg-emerald-100 px-1 text-[10px] font-medium text-emerald-800"
+                >
+                  {poTag}
+                </span>
+              </div>
             ) : (
               cellText(v)
             )}
@@ -340,6 +357,8 @@ export default function MasterTable(props: {
   marked?: ReadonlySet<number>
   /** 滚到这一行，放在可视区中间 */
   scrollTo?: ScrollTarget | null
+  /** 原表行号 → 这一行已下的 PO（标在批次后面） */
+  poTags?: ReadonlyMap<number, string>
 }) {
   const editMasterCell = useSession((s) => s.editMasterCell)
   const allRows = useSession((s) => s.master?.rows)
@@ -357,12 +376,30 @@ export default function MasterTable(props: {
   // 列宽：按整张总表的内容算一次（筛选、滚动都不变）；改一格只重量那一行
   const measurer = useMemo(() => createMeasurer(), [])
   const widthCache = useRef(new WeakMap<MasterRow, Float32Array>())
+  const poTags = props.poTags
   const specs = useMemo<ColumnSpec[]>(
-    () => COL_WIDTHS.map((min, c) => ({ min, max: min * 1.6, header: measurer.header(c) })),
-    [measurer],
+    () =>
+      COL_WIDTHS.map((min, c) => ({
+        min,
+        max: c === KK_COL.name && poTags && poTags.size > 0 ? BATCH_COL_MAX : min * 1.6,
+        header: measurer.header(c),
+      })),
+    [measurer, poTags],
   )
+  // 量列宽时批次格连同后面的 PO 号一起量
+  const widthRows = useMemo(() => {
+    const rows = allRows ?? []
+    if (!poTags || poTags.size === 0) return rows
+    return rows.map((r, i) => {
+      const tag = poTags.get(i)
+      if (!tag) return r
+      const cells = r.cells.slice()
+      cells[KK_COL.name] = `${cellText(cells[KK_COL.name] ?? null)} ${tag}`
+      return withCells(r, cells)
+    })
+  }, [allRows, poTags])
   const widths = useSameNumbers(
-    useMemo(() => columnWidths(allRows ?? [], specs, measurer.measure, widthCache.current), [allRows, specs, measurer]),
+    useMemo(() => columnWidths(widthRows, specs, measurer.measure, widthCache.current), [widthRows, specs, measurer]),
   )
   const stickyLeft = useMemo(() => stickyLefts(widths, STICKY_COUNT), [widths])
   const shownCols = useMemo(
@@ -639,6 +676,7 @@ export default function MasterTable(props: {
                 stickyLeft={stickyLeft}
                 onFinishEdit={finishEdit}
                 batchNote={batchNote}
+                poTag={props.poTags?.get(index)}
               />
             )
           })}
