@@ -6,6 +6,7 @@ import {
   type MasterFile,
   type MasterSnapshot,
   type OpsSince,
+  type PoTagsFile,
   type PostOpRequest,
   type PostOpResponse,
   type PriServer,
@@ -52,6 +53,7 @@ const server: PriServer = {
   },
   importMaster: (req: ImportMasterRequest) => call<{ version: number }>('POST', '/api/master/import', req),
   opsSince: (version: number) => call<OpsSince>('GET', `/api/ops?since=${version}`),
+  getPoTags: () => call<PoTagsFile>('GET', '/api/po-tags'),
   subscribe(onVersion: (ev: VersionEvent) => void): () => void {
     const es = new EventSource('/api/events')
     const handle = (e: MessageEvent<string>) => {

@@ -57,6 +57,16 @@ test('网页版连服务：导入、改格存到服务、后台并入实时出�
   await expect(page.locator('[data-cell="0:11"]')).toHaveText('')
   await expect.poll(async () => (await serverMaster(request)).master?.rows[0]?.cells[11]).toBeNull()
 
+  // 已下给供应商的 PO（Mac 上 po_tags.py 写的 po-tags.json）：按料号标在批次后面，批次下拉也带上
+  const first = (await serverMaster(request)).master!.rows[0]!.cells
+  writeFileSync(
+    join(TMP, 'server-data', 'po-tags.json'),
+    JSON.stringify({ pos: [{ po: '40001', vendor: 'ZTL', date: '2099-12-31', pns: [String(first[3])] }] }),
+  )
+  await page.reload()
+  await expect(page.locator('[data-cell="0:1"] [data-testid=po-tag]')).toHaveText('PO40001 ZTL')
+  await expect(page.locator('[data-testid=batch-filter] option', { hasText: `${String(first[1]).trim()} PO40001 ZTL` })).toHaveCount(1)
+
   // Tony 经公司域名（Cloudflare 通道端口）打开：先输密码，进去只读，看不到 O、P、Q、S 列
   const tonyCtx = await browser.newContext({ baseURL: TUNNEL, permissions: ['clipboard-read', 'clipboard-write'] })
   const tony = await tonyCtx.newPage()

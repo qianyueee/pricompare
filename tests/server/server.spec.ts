@@ -436,6 +436,31 @@ describe('pricompare 服务', () => {
     expect((await call('GET', '/api/store/master')).status).toBe(404)
   })
 
+  it('已下 PO（po-tags.json）：没有文件时为空；有就现读，格式不对的条目跳过；只能读', async () => {
+    expect((await call('GET', '/api/po-tags')).body).toEqual({ pos: [] })
+    await writeFile(
+      join(dir, 'data', 'po-tags.json'),
+      JSON.stringify({
+        generatedAt: '2026-12-21T10:00:00+00:00',
+        since: '2026-11-21',
+        pos: [
+          { po: '40001', vendor: 'ZTL', vendorName: 'ZTL', date: '2026-12-21', pns: ['1111111-000'], mails: [{ uid: 1 }] },
+          { po: '40002', vendor: 'XH', date: '2026-12-21', pns: [] },
+          { vendor: 'HC', pns: ['1'] },
+          'x',
+        ],
+      }),
+    )
+    expect((await call('GET', '/api/po-tags')).body).toEqual({
+      generatedAt: '2026-12-21T10:00:00+00:00',
+      since: '2026-11-21',
+      pos: [{ po: '40001', vendor: 'ZTL', vendorName: 'ZTL', date: '2026-12-21', pns: ['1111111-000'] }],
+    })
+    await writeFile(join(dir, 'data', 'po-tags.json'), '{ 坏了')
+    expect((await call('GET', '/api/po-tags')).body).toEqual({ pos: [] })
+    expect((await call('PUT', '/api/po-tags', { pos: [] })).status).toBe(404)
+  })
+
   it('网页：index.html 带服务端标记，资源可取，路径穿越被挡', async () => {
     const html = await call('GET', '/')
     expect(html.text).toContain('<meta name="pri-server" content="1" />')

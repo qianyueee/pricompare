@@ -9,6 +9,8 @@ import {
   type CopyPayload,
   type MasterRow,
 } from '@engine/index'
+import type { PoTagEntry } from '@shared/serverApi'
+import { api } from '../api'
 import FileChip from '../components/FileChip'
 import MasterTable, { type CellRange, type ScrollTarget } from '../components/MasterTable'
 import { todayBatch, useSession } from '../store/session'
@@ -21,6 +23,7 @@ import {
   filterLabel,
   isConsolidatedBatch,
 } from '../utils/consolidated'
+import { buildPoTagIndex, poTagsText } from '../utils/poTags'
 import { displayOrder, type RowOrder } from '../utils/rowOrder'
 
 const ALL_EDIT_COLS = Array.from({ length: KK_COL_COUNT - 1 }, (_, i) => i + 1) // B..AH（A 列序号不参与清空）
@@ -30,6 +33,9 @@ const NO_RANGES: readonly CellRange[] = []
 
 /** 没有标黄的行时统一用这一个空集合 */
 const NO_MARKS: ReadonlySet<number> = new Set()
+
+/** 已下 PO 的数据多久重新取一次（Mac 上每小时更新） */
+const PO_TAGS_REFRESH_MS = 10 * 60 * 1000
 
 /** 批次下拉列出的最近批次数 */
 const BATCH_OPTIONS = 60
@@ -49,9 +55,9 @@ interface BatchJump {
 
 const batchOf = (row: MasterRow | undefined) => String(row?.cells[1] ?? '').trim()
 
-/** 搜索框比对的内容：P/N、描述、批次、报价单号 */
-const searchHay = (row: MasterRow) =>
-  `${row.cells[3] ?? ''} ${row.cells[5] ?? ''} ${row.cells[1] ?? ''} ${row.cells[21] ?? ''}`.toLowerCase()
+/** 搜索框比对的内容：P/N、描述、批次、报价单号，还有批次后面标的 PO 号 */
+const searchHay = (row: MasterRow, poTag = '') =>
+  `${row.cells[3] ?? ''} ${row.cells[5] ?? ''} ${row.cells[1] ?? ''} ${row.cells[21] ?? ''} ${poTag}`.toLowerCase()
 
 /** 框选的几块格区按行展开：落在任一块里的行（按显示顺序），带上这一行所在各块的列区间 */
 function rangeRows(ranges: readonly CellRange[], vis: readonly { row: MasterRow; index: number }[]) {
@@ -101,6 +107,40 @@ export default function MainPage() {
 
   const rows = master?.rows ?? []
   const dataCount = useMemo(() => rows.filter(isDataRow).length, [rows])
+
+  // 已下给供应商的 PO（zill@ 里的发单信，Mac 上每小时整理）：按料号对回批次，标在批次后面（Zane 2026-12-21）
+  const [poEntries, setPoEntries] = useState<readonly PoTagEntry[]>([])
+  useEffect(() => {
+    const get = api.server?.getPoTags
+    if (!get) return
+    let alive = true
+    const load = () =>
+      get()
+        .then((f) => {
+          if (alive) setPoEntries(Array.isArray(f?.pos) ? f.pos : [])
+        })
+        .catch(() => {}) // 取不到就不标，不影响别的
+    void load()
+    const timer = setInterval(load, PO_TAGS_REFRESH_MS)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [])
+  const poIndex = useMemo(() => buildPoTagIndex(rows, poEntries), [rows, poEntries])
+  const poTagByRow = useMemo(() => {
+    const m = new Map<number, string>()
+    for (const [i, tags] of poIndex.byRow) m.set(i, poTagsText(tags))
+    return m
+  }, [poIndex])
+  /** 批次名后面带上这一批已下的 PO（下拉、整批提示用） */
+  const batchLabel = useCallback(
+    (b: string) => {
+      const t = poTagsText(poIndex.byBatch.get(b))
+      return t ? `${b} ${t}` : b
+    },
+    [poIndex],
+  )
 
   // 汇总整表更换或行数变化（并入/删行）时行号含义改变，清空全部选区
   const importedAt = master?.importedAt
@@ -203,15 +243,15 @@ export default function MainPage() {
     const q = search.trim().toLowerCase()
     const filtered = rows
       .map((row, index) => ({ row, index }))
-      .filter(({ row }) => {
+      .filter(({ row, index }) => {
         if (!showEmpty && !isDataRow(row)) return false
         if (batchFilter && String(row.cells[1] ?? '').trim() !== batchFilter) return false
-        if (q && !searchHay(row).includes(q)) return false
+        if (q && !searchHay(row, poTagByRow.get(index)).includes(q)) return false
         return true
       })
     // 显示时最新批次在最上（按批次块倒序）；批次内部按排列方式：原顺序（同零件相邻）或按数量档。导出仍按原表顺序
     return displayOrder(filtered, rowOrder)
-  }, [rows, search, batchFilter, showEmpty, consView, rowOrder])
+  }, [rows, search, batchFilter, showEmpty, consView, rowOrder, poTagByRow])
 
   // 事件回调里取最新可见序列（拖选/复制/清空都按显示顺序换算）
   const visibleRef = useRef(visible)
@@ -440,7 +480,7 @@ export default function MainPage() {
             className="flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 py-0.5 pr-0.5 pl-2.5 text-xs text-amber-800"
           >
             {consBatchOf(batchJump.batch) !== null ? '' : '整批 '}
-            {filterLabel(batchJump.batch)}
+            {consBatchOf(batchJump.batch) !== null ? filterLabel(batchJump.batch) : batchLabel(batchJump.batch)}
             {batchJump.prevSearch.trim() && <span className="text-amber-600">· 黄底是刚才搜到的</span>}
             <button
               type="button"
@@ -473,7 +513,7 @@ export default function MainPage() {
             setBatchFilter(e.target.value)
             setBatchJump(null)
           }}
-          className={`rounded-lg border px-2 py-1.5 text-xs ${consBatch !== null ? 'max-w-72 border-amber-300 bg-amber-50' : 'max-w-48 border-slate-300 bg-white'}`}
+          className={`rounded-lg border px-2 py-1.5 text-xs ${consBatch !== null ? 'max-w-72 border-amber-300 bg-amber-50' : `${poIndex.byBatch.has(batchFilter) ? 'max-w-72' : 'max-w-48'} border-slate-300 bg-white`}`}
         >
           <option value="">全部批次</option>
           {consBatches.map((b) => (
@@ -483,11 +523,12 @@ export default function MainPage() {
           ))}
           {/* 双击进来的是较早的批次（不在最近 60 个里）时也列出来，下拉才显示得对 */}
           {batchFilter && consBatch === null && !plainBatches.includes(batchFilter) && (
-            <option value={batchFilter}>{batchFilter}</option>
+            <option value={batchFilter}>{batchLabel(batchFilter)}</option>
           )}
+          {/* 批次后面带这一批已下的 PO 号和供应商（20261111 xxx PO44xxx ZTL；拆分下单的几张都列，各零件的写在批次格里） */}
           {plainBatches.map((b) => (
             <option key={b} value={b}>
-              {b}
+              {batchLabel(b)}
             </option>
           ))}
         </select>
@@ -558,18 +599,19 @@ export default function MainPage() {
         onOpenBatch={openBatch}
         marked={marks}
         scrollTo={scrollTo}
+        poTags={poTagByRow}
       />
       <div className="text-[11px] text-slate-400">
         {readOnly ? (
           <>
-            最新批次显示在最上（导出仍按原顺序）· 「按数量档」= 每批里各零件的同一档数量排在一起 · 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 ·
+            最新批次显示在最上（导出仍按原顺序）· 「按数量档」= 每批里各零件的同一档数量排在一起 · 双击批次显示整批 · 批次后面绿色的「PO44xxx ZTL」= 这个零件已下给供应商的 PO（近一个月 zill@ 发出的单）· 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 ·
             格子里的字可拖选、双击选中后 Ctrl+C 复制，拖出格子是选多格 · A 列选行、表头选列（都可拖选多个；再拖一段、再框一块都是接着加选）→ Ctrl+C 复制 ·
             选行后可「导出所选」单独导出这几行 · Esc 取消全部选中 ·
             供应商列绿色 = 本行最低价 · 选行后 Ctrl+B 进入 NEGO 比价 · 新报价会自动出现在表里
           </>
         ) : (
           <>
-            最新批次显示在最上（导出仍按原顺序）· 「按数量档」= 每批里各零件的同一档数量排在一起 · 双击批次显示整批 · 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 · 单击格子编辑（Enter 保存 / Esc 取消）·
+            最新批次显示在最上（导出仍按原顺序）· 「按数量档」= 每批里各零件的同一档数量排在一起 · 双击批次显示整批 · 批次后面绿色的「PO44xxx ZTL」= 这个零件已下给供应商的 PO（近一个月 zill@ 发出的单）· 批次下拉里的 Consolidated = PO 表里的零件和它们各批的询价 · 单击格子编辑（Enter 保存 / Esc 取消）·
             格子里的字可拖选后 Ctrl+C 复制，拖出格子是选多格 ·
             A 列选行、表头选列（都可拖选多个；再拖一段、再框一块都是接着加选）→ Ctrl+C 复制 / Delete 清空 / 删除行按钮整行删除 / 导出所选 / Ctrl+Z 撤销 /
             Esc 取消全部选中 ·

@@ -113,6 +113,31 @@ export interface VisitsReport {
   events?: AccessEvent[]
 }
 
+/**
+ * 已下给供应商的 PO（Zane 2026-12-21「在询价系统批次后面加上这个批次下的 PO 号」）。
+ * Mac 上 ~/agent/kk-quote/po-tags/po_tags.py 每小时从 zill@ 里确实发给供应商的 PO 信整理出来，
+ * 写在数据目录的 po-tags.json；网页按料号对回询价批次（见 utils/poTags.ts）。
+ */
+export interface PoTagEntry {
+  /** 我方 PO 号（不带 PO 字样），如 44xxx、44xxxA */
+  po: string
+  /** 供应商在汇总表里的列名（ZTL、HC、SKW、XH、WK、CL），没有列的写名字 */
+  vendor: string
+  vendorName?: string
+  /** 第一封发单信的日子（中国时间，YYYY-MM-DD） */
+  date: string
+  /** 这张单上的料号（去掉版本后缀） */
+  pns: string[]
+}
+
+/** GET /api/po-tags；还没有数据文件时 pos 为空 */
+export interface PoTagsFile {
+  generatedAt?: string
+  /** 从哪天起的发单信 */
+  since?: string
+  pos: PoTagEntry[]
+}
+
 /** 服务端可读写的 JSON 键（总表本身只能通过操作改） */
 export const SERVER_STORE_KEYS = ['settings', 'vendorRegistry', 'mappingTemplates'] as const
 export type ServerStoreKey = (typeof SERVER_STORE_KEYS)[number]
@@ -130,4 +155,6 @@ export interface PriServer {
   opsSince(version: number): Promise<OpsSince>
   /** 订阅总表版本变化；连上（含断线重连）时也会收到一次当前版本 */
   subscribe(onVersion: (ev: VersionEvent) => void): () => void
+  /** 已下给供应商的 PO（只读，批次后面标 PO 号用） */
+  getPoTags?(): Promise<PoTagsFile>
 }
