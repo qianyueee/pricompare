@@ -349,7 +349,7 @@ class App:
                 o["invoiced"] = marks[o["key"]]
         pcfg = purchase.load_config(self.data)
         plist, pmarks = self.purchases.summary()
-        doc["meta"]["purchase"] = {**{k: pcfg[k] for k in ("buyer", "ship_to", "tax_rate", "tbd", "price_mode", "show_taxed")},
+        doc["meta"]["purchase"] = {**{k: pcfg[k] for k in ("buyer", "ship_to", "tax_rate", "tbd", "price_mode", "show_taxed", "price_terms")},
                                    "vendors": self.purchases.vendors(), "list": plist,
                                    "assets": {k: int(p.stat().st_mtime) if (p := self.asset_path(k)) else 0 for k in ASSET_KINDS}}
         for o in doc["orders"]:

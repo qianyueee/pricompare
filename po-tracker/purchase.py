@@ -11,6 +11,9 @@ Zane 2026-12-15：「增加一个要不要加税后价那一行，以及选择�
 - show_taxed：要不要「含税金额（大写）/ 含税总计」那一行（兴华写未税价、不要这一行）。
   以前存的单子没有这个字段：税率是 0 的当不要（以前就是靠税率 0 去掉这一行），别的照旧要。
 两个选项随供方记下来，下次同一家自动带出。
+Zane 2026-12-21：「备注里加上一句这是含税价。这个做进引擎模版里 xh的那个就是未税价」。所以新做的单条款最后
+自动加一句单价是含税还是未税（price_terms，按 price_mode 选；ZTL 用税后价 → 含税价，兴华用税前价 → 未税价），
+预览里切换税前价/税后价时这句跟着换。存过的单不动。
 抬头、收货信息、条款放 data/purchase.json；供方（全称 + 地址、联系人电话这些行）存 data/purchase_vendors.json，
 保存一次下次同一家自动带出。都只在 Mac 上，不进公开仓库。做过的采购订单存 data/purchases.json（按订单编号）。
 """
@@ -40,6 +43,8 @@ DEFAULT_CONFIG: dict = {
         "包装要求：防潮、防震、防刮花妥善包装，确保运输过程完好无损。",
         "联络与咨询：如有任何疑问或交期异常，请及时联系需方。",
     ],
+    # 加在条款最后、说明单价含不含税的那一句（Zane 12-21），按单价用税后价（incl）还是税前价（ex）选；写空 = 不加
+    "price_terms": {"incl": "价格说明：以上单价均为含税价。", "ex": "价格说明：以上单价均为未税价。"},
 }
 PRICE_MODES = ("ex", "incl")  # 税前价（未税）、税后价（含税）
 SELF = {"凯阔", "kaikuo"}  # 供应商写凯阔 = 我们自己下给下级 vendor
@@ -61,6 +66,10 @@ def load_config(data: Path) -> dict:
         return cfg
     for k, v in mine.items():
         if k.startswith("_") or k not in cfg:
+            continue
+        if k == "price_terms":
+            if isinstance(v, dict):
+                cfg[k] = {m: str(v[m]).strip() if m in v and v[m] is not None else cfg[k][m] for m in PRICE_MODES}
             continue
         if isinstance(cfg[k], dict) and isinstance(v, dict):
             cfg[k] = {"name": str(v.get("name") or ""), "lines": [str(x) for x in v.get("lines") or [] if str(x).strip()]}
@@ -85,6 +94,21 @@ def options(doc: dict, defaults: dict | None = None) -> dict:
         rate = doc.get("tax_rate")
         show = bool(defaults.get("show_taxed", True)) if rate in (None, "") else _rate_nonzero(rate)
     return {"price_mode": mode, "show_taxed": show and mode == "ex"}
+
+
+def price_term(mode: str, cfg: dict) -> str:
+    """说明单价含不含税的那一句条款（没配就是空）。"""
+    return str((cfg.get("price_terms") or {}).get(mode) or "").strip()
+
+
+def with_price_term(terms: list[str], mode: str, cfg: dict) -> list[str]:
+    """条款里放上这种单价的那一句：另一种的那句去掉，没有就加在最后（已经有了不重复加）。"""
+    want = price_term(mode, cfg)
+    others = {price_term(m, cfg) for m in PRICE_MODES if m != mode} - {""}
+    out = [t for t in terms if t.strip() not in others]
+    if want and want not in (t.strip() for t in out):
+        out.append(want)
+    return out
 
 
 def _rate_nonzero(rate) -> bool:
@@ -220,7 +244,7 @@ def draft(o: dict, cfg: dict, vendors: list[dict], today: str) -> dict:
         "ship_to": copy.deepcopy(cfg["ship_to"]),
         "tax_rate": rate, **opts,
         "lines": lines or [{"line": "", "pn": "", "rev": "", "desc": "", "qty": "", "price": "", "price_incl": None}],
-        "terms": [t.replace("{no}", f"{cfg['number_prefix']}{po}") for t in cfg["terms"]],
+        "terms": with_price_term([t.replace("{no}", f"{cfg['number_prefix']}{po}") for t in cfg["terms"]], opts["price_mode"], cfg),
         "po_amount": o.get("amount"),  # PO 上的含税合计，预览里对照用
         "seal": True,
     }
