@@ -101,7 +101,8 @@ body.purchasing .top-actions { display: none; }
 .pd-terms .pd-h { font-weight: 700; font-size: 8.6pt; margin-bottom: 4pt; }
 .pd-terms ol { margin: 0; padding-left: 14pt; font-size: 8pt; color: #333; line-height: 1.75; }
 .pd-terms li b { color: #111; }
-.pd-sign { display: flex; gap: 36pt; margin-top: 26pt; page-break-inside: avoid; break-inside: avoid; }
+/* 上边留 4pt 内距：公章比这一块高出 4pt，整块挪到第 2 页时章顶才不会露在第 1 页底下 */
+.pd-sign { display: flex; gap: 36pt; margin-top: 22pt; padding-top: 4pt; page-break-inside: avoid; break-inside: avoid; }
 .pd-sign > div { flex: 1; font-size: 8.6pt; position: relative; }
 .pd-sign .pd-p { font-family: var(--serif); font-weight: 700; margin-bottom: 12pt; }
 .pd-sign .pd-st { color: #333; height: 78pt; }

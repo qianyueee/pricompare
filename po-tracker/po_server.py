@@ -16,7 +16,7 @@
   本机直接访问不用。改动记在 data/history.jsonl，页面上显示成「跟进记录」。
 - 开 Invoice（要编辑权限）：勾 PO → 预览 → 导出 Excel / 打印，见 invoice.py；开过的存 data/invoices.json，抬头地址在 data/invoice.json。
 - 做采购订单（要编辑权限）：展开一个 PO →「做采购订单」→ 预览 → 导出 Excel / 打印，见 purchase.py；做过的存 data/purchases.json，
-  抬头、收货信息、条款在 data/purchase.json，供方资料记在 data/purchase_vendors.json。
+  抬头、收货信息、条款在 data/purchase.json，供方资料记在 data/purchase_vendors.json。命令行出同样的单（hermes 用）：purchase_cli.py。
 - 自动判断「已发单」「已发货」（autoflags.py）：从 zill@ 发给供应商的信（data/mail_index.json）和 shipping@ 的出货单据
   （data/auto.json 里配的 shippingdocs-mail orders.json）看出来，只作提示（每个 PO 的 "auto"），不改人填的任何字段。
 - 访问记录：data/access/YYYY-MM.jsonl（打开页面、登录成功/失败、编辑登录）。
@@ -349,7 +349,7 @@ class App:
                 o["invoiced"] = marks[o["key"]]
         pcfg = purchase.load_config(self.data)
         plist, pmarks = self.purchases.summary()
-        doc["meta"]["purchase"] = {**{k: pcfg[k] for k in ("buyer", "ship_to", "tax_rate", "tbd", "price_mode", "show_taxed")},
+        doc["meta"]["purchase"] = {**{k: pcfg[k] for k in ("buyer", "ship_to", "tax_rate", "tbd", "price_mode", "show_taxed", "price_terms")},
                                    "vendors": self.purchases.vendors(), "list": plist,
                                    "assets": {k: int(p.stat().st_mtime) if (p := self.asset_path(k)) else 0 for k in ASSET_KINDS}}
         for o in doc["orders"]:
@@ -410,7 +410,8 @@ class App:
             at = edits.now_iso()
             saved[doc["no"]] = {**doc, "seller_short": short, "saved_at": at, "saved_by": by}
             self.purchases.save(saved)
-            self.purchases.remember_vendor(doc["seller"], short, {k: doc[k] for k in ("price_mode", "show_taxed")})
+            if payload.get("remember") is not False:  # 命令行（purchase_cli.py）供方是指定的，不用学，免得把 PO 上写的那家记成它的简称
+                self.purchases.remember_vendor(doc["seller"], short, {k: doc[k] for k in ("price_mode", "show_taxed")})
             if not old or old.get("key") != doc["key"]:
                 self.store.append_history({"at": at, "by": by, "key": doc["key"], "action": "purchase", "no": doc["no"]})
         return saved[doc["no"]]
@@ -438,14 +439,18 @@ class App:
             if other != ext:
                 (d / f"{kind}{other}").unlink(missing_ok=True)
 
-    def purchase_file(self, no: str) -> tuple[str, bytes]:
+    def purchase_doc(self, no: str) -> dict:
+        """存过的一张采购订单（/?print=<订单编号> 打印页用）。"""
         doc = self.purchases.load().get(no)
         if not doc:
             raise EditError("找不到这张采购订单", 404)
+        return {**doc, **purchase.options(doc, purchase.load_config(self.data))}
+
+    def purchase_file(self, no: str) -> tuple[str, bytes]:
+        doc = self.purchase_doc(no)
         cfg = purchase.load_config(self.data)
         short = str(doc.get("seller_short") or "").strip()
         images = {k: p.read_bytes() for k in ASSET_KINDS if (p := self.asset_path(k))}
-        doc = {**doc, **purchase.options(doc, cfg)}
         return f"采购订单-{no}{'-' + short if short else ''}.xlsx", purchase_xlsx.render(doc, cfg, images)
 
     def _overrides(self) -> dict:
@@ -720,7 +725,7 @@ class Handler(BaseHTTPRequestHandler):
             self.app.log_access("invoice_xlsx", self)
             return self.send(200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              {"Content-Disposition": f'attachment; filename="{name}"'})
-        if path in ("/api/purchase/draft", "/api/purchase/xlsx"):
+        if path in ("/api/purchase/draft", "/api/purchase/doc", "/api/purchase/xlsx"):
             return self.purchase_get(path)
         if path in FONT_FILES:
             return self.font(path)
@@ -742,6 +747,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/purchase/draft":
                 return self.json_reply(200, self.app.purchase_draft((q.get("key") or [""])[0]))
+            if path == "/api/purchase/doc":
+                return self.json_reply(200, {"doc": self.app.purchase_doc((q.get("no") or [""])[0])})
             name, data = self.app.purchase_file((q.get("no") or [""])[0])
         except EditError as e:
             return self.json_reply(e.status, {"error": str(e)})
