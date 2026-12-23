@@ -8,6 +8,8 @@ import {
   formatKitSpec,
   kitBreakdown,
   kitCellTip,
+  kitMissingText,
+  missingText,
   vendorNote,
   isKitTotalRow,
   opShiftsRows,
@@ -310,6 +312,13 @@ describe('套件合计行：兄弟批次、[客供] 标记', () => {
     expect(tip).toContain('· P-4×2：只报了 1 件档 ¥25')
     expect(tip).toContain('不含：P-6（客供）')
     expect(tip).toContain('总成行另报 ZTL ¥300，没加进合计（总成单价300为装配费及配件费用）')
+    // 网页上金额后面加的字：缺几项就写几项；U 跟 H 走；没有明细的列、不是合计的行不加
+    expect(kitMissingText(info, I)).toBe('缺四项')
+    expect(kitMissingText(info, J)).toBe('缺一项')
+    expect(kitMissingText(info, H)).toBe('缺两项')
+    expect(kitMissingText(info, U)).toBe('缺两项')
+    expect(kitMissingText(info, K)).toBe('')
+    expect(kitMissingText(undefined, I)).toBe('')
     // 报全了的列没有明细
     expect(kitBreakdown(applyMasterOp(mkMaster(parts()), { kind: 'setCells', cells: [] }).master.rows).size).toBe(0)
   })
@@ -355,5 +364,11 @@ describe('套件合计行：兄弟批次、[客供] 标记', () => {
     // 这家后来不算回过价了（价删了）：原来写的「未报」清掉，备注说了原因的照留
     const cleared = applyMasterOp(m, { kind: 'setCells', cells: [{ row: 0, col: I, value: null }] }).master
     expect(cleared.rows.slice(1, 7).map((r) => r.cells[I])).toEqual(['外购件', '做不了', '见备注', null, null, null])
+  })
+
+  it('缺几项写成中文数字', () => {
+    expect([1, 2, 3, 10, 11, 12, 20, 22].map(missingText)).toEqual([
+      '缺一项', '缺两项', '缺三项', '缺十项', '缺十一项', '缺十二项', '缺二十项', '缺二十二项',
+    ])
   })
 })

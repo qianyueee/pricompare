@@ -70,6 +70,8 @@ export {
   fmtMoney,
   kitBreakdown,
   kitCellTip,
+  kitMissingText,
+  missingText,
   refreshKitTotals,
   vendorNote,
   type KitColumnInfo,

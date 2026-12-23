@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { KK_COL, KK_VENDOR_COLS, colLetter, isKitReasonLabel, isKitTotalRow, isKkVendorCol, kitBreakdown, kitCellTip } from '@engine/index'
+import { KK_COL, KK_VENDOR_COLS, colLetter, isKitReasonLabel, isKitTotalRow, isKkVendorCol, kitBreakdown, kitCellTip, kitMissingText } from '@engine/index'
 import type { KitRowInfo, MasterRow } from '@engine/index'
 import { api } from '../api'
 import { useSession } from '../store/session'
@@ -221,8 +221,8 @@ const MasterRowView = memo(function MasterRowView({
   kitInfo,
 }: RowProps) {
   const spans = parseSpans(rangeSpans)
-  // 供应商列最低价高亮（≥2 家有数值才标）
-  const prices = VENDOR_SLOTS.map((c) => parsePriceNum(row.cells[c] ?? null))
+  // 供应商列最低价高亮（≥2 家有数值才标）；套件合计缺几项的那家不参与，不然缺得越多越「便宜」（Zane 2026-12-23）
+  const prices = VENDOR_SLOTS.map((c) => (kitMissingText(kitInfo, c) ? null : parsePriceNum(row.cells[c] ?? null)))
   const valid = prices.filter((p): p is number => p !== null)
   const min = valid.length >= 2 ? Math.min(...valid) : null
   // 套件合计行（AE 列以「KIT合计」开头）：浅紫底、加粗，价格是按本组零件行自动加出来的
@@ -241,7 +241,9 @@ const MasterRowView = memo(function MasterRowView({
         const isSticky = c < STICKY_COUNT
         const isVendor = isKkVendorCol(c)
         const num = isVendor ? parsePriceNum(v) : null
-        const isMin = min !== null && num !== null && num === min
+        // 套件合计只加了一部分零件：金额后面写「缺一项」「缺两项」
+        const missing = kit && parsePriceNum(v) !== null ? kitMissingText(kitInfo, c) : ''
+        const isMin = min !== null && num !== null && num === min && !missing
         const isTdb = isVendor && typeof v === 'string' && /tdb|tbd|待定/i.test(v)
         const isEditing = editingCol === c
         const tinted = spans.some(([a, b]) => c >= a && c <= b) || selectedCols.has(c)
@@ -299,6 +301,13 @@ const MasterRowView = memo(function MasterRowView({
               />
             ) : c === 0 && selected ? (
               '✓'
+            ) : missing ? (
+              <>
+                {cellText(v)}
+                <span data-testid="kit-missing" className="ml-1 text-[11px] font-normal text-slate-500">
+                  {missing}
+                </span>
+              </>
             ) : (
               cellText(v)
             )}
@@ -372,8 +381,21 @@ export default function MasterTable(props: {
     () => COL_WIDTHS.map((min, c) => ({ min, max: min * 1.6, header: measurer.header(c) })),
     [measurer],
   )
+  // 量列宽时把合计格后面的「缺一项」也算上，不然金额长的会被截掉（只换这几行，别的行照旧走缓存）
+  const measureRows = useMemo(() => {
+    if (!allRows || kitInfos.size === 0) return allRows ?? []
+    return allRows.map((r, i) => {
+      const info = kitInfos.get(i)
+      if (!info || info.cols.length === 0) return r
+      const cells = r.cells.map((v, c) => {
+        const missing = kitMissingText(info, c)
+        return missing && v !== null ? `${cellText(v)} ${missing}` : v
+      })
+      return { ...r, cells }
+    })
+  }, [allRows, kitInfos])
   const widths = useSameNumbers(
-    useMemo(() => columnWidths(allRows ?? [], specs, measurer.measure, widthCache.current), [allRows, specs, measurer]),
+    useMemo(() => columnWidths(measureRows, specs, measurer.measure, widthCache.current), [measureRows, specs, measurer]),
   )
   const stickyLeft = useMemo(() => stickyLefts(widths, STICKY_COUNT), [widths])
   const shownCols = useMemo(

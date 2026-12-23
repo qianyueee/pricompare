@@ -24,6 +24,8 @@ import { quoteEaFor } from './quoteEa'
  * 报价单这项空着，或这家报了套件里别的零件、这项没报也没说原因 →「未报」；备注说了别的 →「见备注」。
  * AE 标了 [外购] [客供] 的零件，报了套件的那几家写「外购件」「客供」。只写空格或原来就是这些字的格，人填的字和价格不动；
  * 之后真报了价，并入报价照样填进去（merge.ts 把这些字当空格）。
+ * 网页上只报了一部分的合计，金额后面加「缺一项」「缺两项」（kitMissingText），这家也不参与这一行的最低价标绿（Zane 2026-12-23）；
+ * 这几个字只在网页上显示，总表和导出的 Excel 里还是纯数字。
  * 合计格悬停时另有明细（kitBreakdown）：已报几项、没报的各是什么原因（含原话）、总成行（套件料号自己那一行）另报的装配/配件费（不加进合计）。
  *
  * 某一档套数用零件的哪一行（零件行的 G 有的写套数、有的写件数 = 套数 × 每套用量）：
@@ -356,6 +358,22 @@ export function kitBreakdown(rows: readonly MasterRow[]): Map<number, KitRowInfo
     })
   })
   return out
+}
+
+const CN_DIGITS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九']
+
+/** 1 → 缺一项，2 → 缺两项，12 → 缺十二项，20 → 缺二十项；100 以上写数字 */
+export function missingText(n: number): string {
+  if (n === 2) return '缺两项'
+  if (n < 1 || n > 99) return `缺${n}项`
+  const tens = Math.floor(n / 10)
+  return `缺${tens > 1 ? CN_DIGITS[tens] : ''}${tens > 0 ? '十' : ''}${CN_DIGITS[n % 10]}项`
+}
+
+/** 合计行这一格缺了几项，写在金额后面的字；没缺（或不是合计的格）为 ''。U 按 H 算，H 缺的 U 也缺 */
+export function kitMissingText(info: KitRowInfo | undefined, col: number): string {
+  const c = info?.cols.find((x) => x.col === (col === KK_COL.quoteEa ? KK_COL.quoteEach : col))
+  return c ? missingText(c.missing.length) : ''
 }
 
 /** 悬停提示里一格的明细（col = 这一格的列；不是供应商列或 H 时只给「不含」「总成行」两段） */
