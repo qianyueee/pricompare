@@ -27,6 +27,7 @@ CFG = {**purchase.load_config(Path("/nonexistent")),
 ORDER = {"po": "90010", "supplier": "凯阔", "sub_vendor": "甲厂", "due_date": "2026-12-01", "customer_po": "", "amount": 678,
          "lines": [{"pn": "P-1", "rev": "A", "desc": "PART ONE", "qty": 2, "unit_price": 226, "customer_line": "10"},
                    {"pn": "P-2", "qty": 1, "amount": 226}]}
+INCL, EX = "价格说明：以上单价均为含税价（含13%增值税）。", "价格说明：以上单价均为未税价。"
 VENDORS = [{"name": "某某甲厂精密有限公司", "lines": ["地址：甲路 2 号", "税号：TEST123"], "names": []}]
 
 
@@ -146,18 +147,23 @@ class BuildTest(unittest.TestCase):
 
     def test_price_term(self):
         # Zane 12-21：新做的单条款最后一句说明单价含税还是未税，跟着这家供方的单价选项
-        d = purchase.draft(ORDER, CFG, VENDORS, "2026-11-16")
-        self.assertEqual(d["terms"][-1], "价格说明：以上单价均为未税价。")
-        self.assertEqual(len(d["terms"]), len(CFG["terms"]) + 1)
-        d = purchase.draft(ORDER, CFG, [{**VENDORS[0], "price_mode": "incl", "show_taxed": False}], "2026-11-16")
-        self.assertEqual(d["terms"][-1], "价格说明：以上单价均为含税价。")
-        self.assertNotIn("价格说明：以上单价均为未税价。", d["terms"])
-        # 换模式：换掉另一种的那句，已经有的不重复加
-        t = purchase.with_price_term(["甲：一", "价格说明：以上单价均为未税价。", "乙：二"], "incl", CFG)
-        self.assertEqual(t, ["甲：一", "乙：二", "价格说明：以上单价均为含税价。"])
-        self.assertEqual(purchase.with_price_term(t, "incl", CFG), t)
+        # Zane 12-23：第 5 条都写 13% 增值税；兴华（未税价、不出含税总计那一行）只写未税价
+        def terms(**opts):
+            return purchase.draft(ORDER, CFG, [{**VENDORS[0], **opts}], "2026-11-16")["terms"]
+        self.assertEqual(terms(price_mode="incl", show_taxed=False)[4:], [INCL])
+        self.assertEqual(terms(price_mode="ex", show_taxed=False)[4:], [EX])
+        self.assertEqual(terms(price_mode="ex", show_taxed=True)[4:], ["价格说明：以上单价均为未税价，含税总计已含13%增值税。"])
+        self.assertEqual(terms()[4:], ["价格说明：以上单价均为未税价，含税总计已含13%增值税。"])
+        # 换选项、换税率：换掉原来自动加的（12-21 的旧写法也认），已经有的不重复加；自己写的不动
+        incl = {"price_mode": "incl", "show_taxed": False}
+        for old in (EX, "价格说明：以上单价均为含税价。", INCL.replace("13", "9"), INCL):
+            t = purchase.with_price_term(["甲：一", old, "乙：二"], incl, 13, CFG)
+            self.assertEqual(t, ["甲：一", "乙：二", INCL], old)
+        self.assertEqual(purchase.with_price_term(["价格说明：单价含运费。"], incl, 13, CFG), ["价格说明：单价含运费。", INCL])
+        self.assertEqual(purchase.price_term(incl, 0, CFG), INCL)  # 旧单税率写 0 的，按配置的税率写
+        self.assertEqual(purchase.price_term(incl, "6.5%", CFG), INCL.replace("13", "6.5"))
         # 配置里写空 = 不加
-        d = purchase.draft(ORDER, {**CFG, "price_terms": {"incl": "", "ex": ""}}, VENDORS, "2026-11-16")
+        d = purchase.draft(ORDER, {**CFG, "price_terms": {"incl": "", "ex": "", "ex_taxed": ""}}, VENDORS, "2026-11-16")
         self.assertEqual(len(d["terms"]), len(CFG["terms"]))
 
     def test_price_terms_config(self):
@@ -166,7 +172,7 @@ class BuildTest(unittest.TestCase):
             (tmp / "purchase.json").write_text(json.dumps({"price_terms": {"ex": "  价格：不含税。 ", "incl": None, "x": "y"}},
                                                           ensure_ascii=False), encoding="utf-8")
             cfg = purchase.load_config(tmp)
-            self.assertEqual(cfg["price_terms"], {"ex": "价格：不含税。", "incl": "价格说明：以上单价均为含税价。"})
+            self.assertEqual(cfg["price_terms"], {**purchase.DEFAULT_CONFIG["price_terms"], "ex": "价格：不含税。"})
             (tmp / "purchase.json").write_text(json.dumps({"price_terms": "坏的"}), encoding="utf-8")
             self.assertEqual(purchase.load_config(tmp)["price_terms"], purchase.DEFAULT_CONFIG["price_terms"])
         finally:
@@ -305,7 +311,7 @@ class PurchaseApiTest(unittest.TestCase):
         self.assertEqual(o["purchased"], [{"no": "PO-90010", "date": "2026-11-16"}])
         self.assertEqual(o["history"][0]["action"], "purchase")
         self.assertEqual(orders_doc["meta"]["purchase"]["vendors"][0]["name"], "某某甲厂精密有限公司")
-        self.assertEqual(orders_doc["meta"]["purchase"]["price_terms"]["incl"], "价格说明：以上单价均为含税价。")
+        self.assertEqual(orders_doc["meta"]["purchase"]["price_terms"], purchase.DEFAULT_CONFIG["price_terms"])
         # 同号再存不重复记跟进
         r, doc = self.post({"by": "小王", "purchase": payload(date="2026-11-17")})
         self.assertEqual(r.status, 200, doc)
@@ -318,6 +324,17 @@ class PurchaseApiTest(unittest.TestCase):
         self.assertTrue(zipfile.is_zipfile(io.BytesIO(body)))
         r, _ = ts.ServerTest.req(self, "GET", "/api/purchase/xlsx?no=nope", {"Host": "localhost"})
         self.assertEqual(r.status, 404)
+        # 打印页（/?print=）要的那张单：只给有编辑权限的人
+        r, d = self.get_json("/api/purchase/doc?no=PO-90010")
+        self.assertEqual((r.status, d["doc"]["no"], d["doc"]["show_taxed"]), (200, "PO-90010", True))
+        self.assertEqual(self.get_json("/api/purchase/doc?no=nope")[0].status, 404)
+        self.assertEqual(self.get_json("/api/purchase/doc?no=PO-90010", {**CF, "Host": HOST})[0].status, 401)
+
+    def test_remember_off(self):
+        # 命令行指定供方时不学简称：PO 上写甲厂、实际下给乙厂，不能把「甲厂」记成乙厂
+        r, doc = self.post({"by": "hermes", "purchase": payload(seller={"name": "乙厂有限公司", "lines": []}, remember=False)})
+        self.assertEqual(r.status, 200, doc)
+        self.assertFalse((self.data / "purchase_vendors.json").exists())
 
     def test_options_remembered_per_vendor(self):
         key = quote("90010|凯阔")

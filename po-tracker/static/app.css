@@ -406,7 +406,7 @@ table.past .num { text-align: right; }
 
 @media print {
   @page { size: A4; margin: 12mm; }
-  body { padding: 0; max-width: none; background: #fff; color: #000; }
+  body { padding: 0 !important; max-width: none; background: #fff; color: #000; }
   body > :not(.inv-print) { display: none !important; }
   .inv-print { display: block; font-size: 11px; }
   .inv-print .inv-co { color: #1f3b4d; }

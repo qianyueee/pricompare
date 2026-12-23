@@ -14,6 +14,9 @@ Zane 2026-12-15：「增加一个要不要加税后价那一行，以及选择�
 Zane 2026-12-21：「备注里加上一句这是含税价。这个做进引擎模版里 xh的那个就是未税价」。所以新做的单条款最后
 自动加一句单价是含税还是未税（price_terms，按 price_mode 选；ZTL 用税后价 → 含税价，兴华用税前价 → 未税价），
 预览里切换税前价/税后价时这句跟着换。存过的单不动。
+Zane 2026-12-23：「以后做采购订单备注五都写13%增值税，xh的是未税价就写未税价」。所以这一句分三种（price_term_kind）：
+含税价写「含13%增值税」（{rate} 换成税率）；未税价又不出含税总计那一行（兴华）只写未税价；未税价带含税总计那一行的，
+写未税价并说明含税总计含 13% 增值税。做采购订单的命令行（给 hermes 用）见 purchase_cli.py，跟网页是同一套。
 抬头、收货信息、条款放 data/purchase.json；供方（全称 + 地址、联系人电话这些行）存 data/purchase_vendors.json，
 保存一次下次同一家自动带出。都只在 Mac 上，不进公开仓库。做过的采购订单存 data/purchases.json（按订单编号）。
 """
@@ -43,10 +46,15 @@ DEFAULT_CONFIG: dict = {
         "包装要求：防潮、防震、防刮花妥善包装，确保运输过程完好无损。",
         "联络与咨询：如有任何疑问或交期异常，请及时联系需方。",
     ],
-    # 加在条款最后、说明单价含不含税的那一句（Zane 12-21），按单价用税后价（incl）还是税前价（ex）选；写空 = 不加
-    "price_terms": {"incl": "价格说明：以上单价均为含税价。", "ex": "价格说明：以上单价均为未税价。"},
+    # 加在条款最后、说明单价含不含税的那一句（Zane 12-21、12-23），按 price_term_kind 选；{rate} 换成税率；写空 = 不加
+    "price_terms": {
+        "incl": "价格说明：以上单价均为含税价（含{rate}%增值税）。",  # 税后价
+        "ex": "价格说明：以上单价均为未税价。",  # 税前价，不出含税总计那一行（兴华）
+        "ex_taxed": "价格说明：以上单价均为未税价，含税总计已含{rate}%增值税。",  # 税前价，带含税总计那一行
+    },
 }
 PRICE_MODES = ("ex", "incl")  # 税前价（未税）、税后价（含税）
+OLD_PRICE_TERMS = ("价格说明：以上单价均为含税价。",)  # 12-21 到 12-23 用过的写法，换句子时也认
 SELF = {"凯阔", "kaikuo"}  # 供应商写凯阔 = 我们自己下给下级 vendor
 NO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 MAX_LINES = 100
@@ -69,7 +77,7 @@ def load_config(data: Path) -> dict:
             continue
         if k == "price_terms":
             if isinstance(v, dict):
-                cfg[k] = {m: str(v[m]).strip() if m in v and v[m] is not None else cfg[k][m] for m in PRICE_MODES}
+                cfg[k] = {m: str(v[m]).strip() if v.get(m) is not None else d for m, d in cfg[k].items()}
             continue
         if isinstance(cfg[k], dict) and isinstance(v, dict):
             cfg[k] = {"name": str(v.get("name") or ""), "lines": [str(x) for x in v.get("lines") or [] if str(x).strip()]}
@@ -96,19 +104,42 @@ def options(doc: dict, defaults: dict | None = None) -> dict:
     return {"price_mode": mode, "show_taxed": show and mode == "ex"}
 
 
-def price_term(mode: str, cfg: dict) -> str:
-    """说明单价含不含税的那一句条款（没配就是空）。"""
-    return str((cfg.get("price_terms") or {}).get(mode) or "").strip()
+def price_term_kind(opts: dict) -> str:
+    """价格说明用哪一句：含税价 incl；未税价看出不出含税总计那一行，出 = ex_taxed，不出 = ex。"""
+    return "incl" if opts["price_mode"] == "incl" else "ex_taxed" if opts["show_taxed"] else "ex"
 
 
-def with_price_term(terms: list[str], mode: str, cfg: dict) -> list[str]:
-    """条款里放上这种单价的那一句：另一种的那句去掉，没有就加在最后（已经有了不重复加）。"""
-    want = price_term(mode, cfg)
-    others = {price_term(m, cfg) for m in PRICE_MODES if m != mode} - {""}
-    out = [t for t in terms if t.strip() not in others]
-    if want and want not in (t.strip() for t in out):
-        out.append(want)
-    return out
+def _rate_text(rate, cfg: dict) -> str:
+    """税率写成 13 这样；单子上税率是 0（以前靠它去掉含税行）的，按配置的税率写。"""
+    for r in (rate, cfg.get("tax_rate"), DEFAULT_CONFIG["tax_rate"]):
+        try:
+            n = float(str(r).replace("%", "").strip())
+        except ValueError:
+            continue
+        if n > 0:
+            return f"{n:g}"
+    return ""
+
+
+def price_term(opts: dict, rate, cfg: dict) -> str:
+    """说明单价含不含税的那一句条款（配置里写空就是空）。"""
+    text = str((cfg.get("price_terms") or {}).get(price_term_kind(opts)) or "").strip()
+    return text.replace("{rate}", _rate_text(rate, cfg))
+
+
+def is_price_term(term: str, cfg: dict) -> bool:
+    """这条条款是不是引擎自动加的价格说明（哪一种、税率写多少都算）。"""
+    t = term.strip()
+    if t in OLD_PRICE_TERMS:
+        return True
+    texts = [str(x or "").strip() for x in (cfg.get("price_terms") or {}).values()]
+    return any(re.fullmatch(re.escape(x).replace(re.escape("{rate}"), r"[\d.]+"), t) for x in texts if x)
+
+
+def with_price_term(terms: list[str], opts: dict, rate, cfg: dict) -> list[str]:
+    """条款最后放上这张单该写的价格说明；原来自动加的（别的写法、别的税率）去掉。"""
+    want = price_term(opts, rate, cfg)
+    return [t for t in terms if not is_price_term(t, cfg)] + ([want] if want else [])
 
 
 def _rate_nonzero(rate) -> bool:
@@ -206,6 +237,11 @@ def price_ex_tax(price_incl, rate) -> float | None:
     return money(p / (1 + Decimal(str(rate)) / 100))
 
 
+def standard_terms(no: str, cfg: dict) -> list[str]:
+    """标准条款（配置里那几条），订单编号填好，不含价格说明。"""
+    return [t.replace("{no}", no) for t in cfg["terms"]]
+
+
 def _num_text(v) -> str:
     if isinstance(v, float) and v.is_integer():
         v = int(v)
@@ -244,7 +280,7 @@ def draft(o: dict, cfg: dict, vendors: list[dict], today: str) -> dict:
         "ship_to": copy.deepcopy(cfg["ship_to"]),
         "tax_rate": rate, **opts,
         "lines": lines or [{"line": "", "pn": "", "rev": "", "desc": "", "qty": "", "price": "", "price_incl": None}],
-        "terms": with_price_term([t.replace("{no}", f"{cfg['number_prefix']}{po}") for t in cfg["terms"]], opts["price_mode"], cfg),
+        "terms": with_price_term(standard_terms(f"{cfg['number_prefix']}{po}", cfg), opts, rate, cfg),
         "po_amount": o.get("amount"),  # PO 上的含税合计，预览里对照用
         "seal": True,
     }
