@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { KK_COL, KK_VENDOR_COLS, colLetter, isKitTotalRow, isKkVendorCol } from '@engine/index'
-import type { MasterRow } from '@engine/index'
+import { KK_COL, KK_VENDOR_COLS, colLetter, isKitReasonLabel, isKitTotalRow, isKkVendorCol, kitBreakdown, kitCellTip, kitMissingText } from '@engine/index'
+import type { KitRowInfo, MasterRow } from '@engine/index'
 import { api } from '../api'
 import { useSession } from '../store/session'
 import {
@@ -202,6 +202,8 @@ interface RowProps {
   onFinishEdit: (rowIndex: number, col: number, value: string | null) => void
   /** 批次列显示的是 PO 号（Consolidated 视图的询价行）时，总表里原来的批次：提示里给出，编辑时用它 */
   batchNote?: string
+  /** 套件合计行：只报了一部分零件的格，悬停看没报的各是什么原因（只显示，不在总表里） */
+  kitInfo?: KitRowInfo
 }
 
 const MasterRowView = memo(function MasterRowView({
@@ -216,10 +218,11 @@ const MasterRowView = memo(function MasterRowView({
   stickyLeft,
   onFinishEdit,
   batchNote,
+  kitInfo,
 }: RowProps) {
   const spans = parseSpans(rangeSpans)
-  // 供应商列最低价高亮（≥2 家有数值才标）
-  const prices = VENDOR_SLOTS.map((c) => parsePriceNum(row.cells[c] ?? null))
+  // 供应商列最低价高亮（≥2 家有数值才标）；套件合计缺几项的那家不参与，不然缺得越多越「便宜」（Zane 2026-12-23）
+  const prices = VENDOR_SLOTS.map((c) => (kitMissingText(kitInfo, c) ? null : parsePriceNum(row.cells[c] ?? null)))
   const valid = prices.filter((p): p is number => p !== null)
   const min = valid.length >= 2 ? Math.min(...valid) : null
   // 套件合计行（AE 列以「KIT合计」开头）：浅紫底、加粗，价格是按本组零件行自动加出来的
@@ -238,10 +241,16 @@ const MasterRowView = memo(function MasterRowView({
         const isSticky = c < STICKY_COUNT
         const isVendor = isKkVendorCol(c)
         const num = isVendor ? parsePriceNum(v) : null
-        const isMin = min !== null && num !== null && num === min
+        // 套件合计只加了一部分零件：金额后面写「缺一项」「缺两项」
+        const missing = kit && parsePriceNum(v) !== null ? kitMissingText(kitInfo, c) : ''
+        const isMin = min !== null && num !== null && num === min && !missing
         const isTdb = isVendor && typeof v === 'string' && /tdb|tbd|待定/i.test(v)
         const isEditing = editingCol === c
         const tinted = spans.some(([a, b]) => c >= a && c <= b) || selectedCols.has(c)
+        // 套件合计行：合计只加了报了的零件，悬停看没报的是哪几项、为什么没报（Zane 2026-12-16）
+        const kitTip = kit ? kitCellTip(kitInfo, c) : ''
+        // 套件零件行里自动写的没报原因（没优势、外购件、未报……）：灰字，和价格分开
+        const isReason = isVendor && isKitReasonLabel(v)
         return (
           <td
             key={c}
@@ -250,7 +259,9 @@ const MasterRowView = memo(function MasterRowView({
               c === 0
                 ? '点击选中本行；按住拖动可多选（用于比价/复制/删除）'
                 : kit && c !== KK_COL.name && c !== KK_COL.comment2
-                  ? `套件合计：各零件单价 × 每套用量加起来（按本组零件行自动算，零件报价变了跟着变；「缺N项」= 这家有 N 个零件没报数字价）。组成见 AE 列。${cellText(v) ? `\n${cellText(v)}` : ''}`
+                  ? `套件合计：各零件单价 × 每套用量加起来（按本组零件行自动算，零件报价变了跟着变；有零件没报时只加报了的，没报的原因写在零件行那一格）。组成见 AE 列。${cellText(v) ? `\n${cellText(v)}` : ''}${kitTip && (isVendor || c === KK_COL.quoteEach) ? `\n\n${kitTip}` : ''}`
+                : isReason
+                  ? `${cellText(v)}：这家没报这个零件（套件合计里没算它）。按 AD 备注自动写的，真报了价会被价格替换`
                 : c === KK_COL.name && batchNote !== undefined
                   ? `PO ${cellText(v)} · 询价批次 ${batchNote}（双击显示整批）`
                   : c === KK_COL.name && cellText(v)
@@ -278,7 +289,7 @@ const MasterRowView = memo(function MasterRowView({
                 : ''
             } ${c === KK_COL.pn ? 'font-mono font-medium' : ''} ${
               isMin ? 'bg-green-100 font-semibold text-green-700' : ''
-            } ${isTdb ? 'bg-amber-50 text-amber-700' : ''} ${
+            } ${isTdb ? 'bg-amber-50 text-amber-700' : ''} ${isReason ? 'text-slate-400' : ''} ${
               c === KK_COL.quoteEach ? 'bg-blue-50/60 font-medium' : ''
             } ${tinted ? SEL_TINT : ''}`}
           >
@@ -290,6 +301,13 @@ const MasterRowView = memo(function MasterRowView({
               />
             ) : c === 0 && selected ? (
               '✓'
+            ) : missing ? (
+              <>
+                {cellText(v)}
+                <span data-testid="kit-missing" className="ml-1 text-[11px] font-normal text-slate-500">
+                  {missing}
+                </span>
+              </>
             ) : (
               cellText(v)
             )}
@@ -343,6 +361,8 @@ export default function MasterTable(props: {
 }) {
   const editMasterCell = useSession((s) => s.editMasterCell)
   const allRows = useSession((s) => s.master?.rows)
+  // 套件合计行没报的零件和原因（悬停用）：总表变了才重算
+  const kitInfos = useMemo(() => (allRows ? kitBreakdown(allRows) : new Map<number, KitRowInfo>()), [allRows])
   const [editing, setEditing] = useState<{ rowIndex: number; col: number } | null>(null)
 
   // 引用不变：每一行都拿到它，变了就会让 2000 多行全部重画
@@ -361,8 +381,21 @@ export default function MasterTable(props: {
     () => COL_WIDTHS.map((min, c) => ({ min, max: min * 1.6, header: measurer.header(c) })),
     [measurer],
   )
+  // 量列宽时把合计格后面的「缺一项」也算上，不然金额长的会被截掉（只换这几行，别的行照旧走缓存）
+  const measureRows = useMemo(() => {
+    if (!allRows || kitInfos.size === 0) return allRows ?? []
+    return allRows.map((r, i) => {
+      const info = kitInfos.get(i)
+      if (!info || info.cols.length === 0) return r
+      const cells = r.cells.map((v, c) => {
+        const missing = kitMissingText(info, c)
+        return missing && v !== null ? `${cellText(v)} ${missing}` : v
+      })
+      return { ...r, cells }
+    })
+  }, [allRows, kitInfos])
   const widths = useSameNumbers(
-    useMemo(() => columnWidths(allRows ?? [], specs, measurer.measure, widthCache.current), [allRows, specs, measurer]),
+    useMemo(() => columnWidths(measureRows, specs, measurer.measure, widthCache.current), [measureRows, specs, measurer]),
   )
   const stickyLeft = useMemo(() => stickyLefts(widths, STICKY_COUNT), [widths])
   const shownCols = useMemo(
@@ -639,6 +672,7 @@ export default function MasterTable(props: {
                 stickyLeft={stickyLeft}
                 onFinishEdit={finishEdit}
                 batchNote={batchNote}
+                kitInfo={kitInfos.get(index)}
               />
             )
           })}
