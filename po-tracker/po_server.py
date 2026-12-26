@@ -17,6 +17,8 @@
 - 开 Invoice（要编辑权限）：勾 PO → 预览 → 导出 Excel / 打印，见 invoice.py；开过的存 data/invoices.json，抬头地址在 data/invoice.json。
 - 做采购订单（要编辑权限）：展开一个 PO →「做采购订单」→ 预览 → 导出 Excel / 打印，见 purchase.py；做过的存 data/purchases.json，
   抬头、收货信息、条款在 data/purchase.json，供方资料记在 data/purchase_vendors.json。命令行出同样的单（hermes 用）：purchase_cli.py。
+- 做报关单据（要编辑权限）：展开一个 PO →「做报关单」→ 补发货数据 → 导出 Excel / 打印（报关单、发票、装箱单、合同四张），见 customs.py、customs_form.py；
+  做过的存 data/customs_docs.json，抬头、买方、目的国规则在 data/customs.json，材质从报价主表 master.json 按 P/N 查。
 - 自动判断「已发单」「已发货」（autoflags.py）：从 zill@ 发给供应商的信（data/mail_index.json）和 shipping@ 的出货单据
   （data/auto.json 里配的 shippingdocs-mail orders.json）看出来，只作提示（每个 PO 的 "auto"），不改人填的任何字段。
 - 访问记录：data/access/YYYY-MM.jsonl（打开页面、登录成功/失败、编辑登录）。
@@ -47,6 +49,8 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import autoflags
 import cf_access
+import customs
+import customs_form
 import edits
 import invoice
 import invoice_xlsx
@@ -61,12 +65,13 @@ STATIC = HERE / "static"
 COOKIE = "po_auth"
 EDIT_COOKIE = "po_edit"
 MAX_JSON = 64 * 1024
+MAX_JSON_CUSTOMS = 256 * 1024  # 报关单据一票可以有几十行零件
 SESSION_MAX_AGE = 30 * 24 * 3600
 FAIL_LIMIT, FAIL_WINDOW = 10, 600  # 全站 10 分钟内错 10 次就先停 10 分钟
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 API_POST = {"/api/edit-login", "/api/edit-logout", "/api/order/update", "/api/order/add", "/api/order/delete",
-            "/api/invoice/save", "/api/purchase/save", "/api/purchase/asset"}
+            "/api/invoice/save", "/api/purchase/save", "/api/purchase/asset", "/api/customs/save", "/api/customs/delete"}
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -76,6 +81,7 @@ STATIC_TYPES = {
 FONT_FILES = {"/fonts/Deng.ttf": "Deng.ttf", "/fonts/Dengb.ttf": "Dengb.ttf", "/fonts/NotoSerifSC-Bold.otf": "NotoSerifSC-Bold.otf"}
 FONT_TYPES = {".ttf": "font/ttf", ".otf": "font/otf"}
 ASSET_KINDS = ("logo", "seal")  # 采购订单的 logo 和公章：只在 Mac 的 data/assets/，网页上传（要编辑权限）
+SIGN_ASSET = "buyer-sign"  # 报关单据的合同上买方签名的图片；别家发货人的公章是 seal-xx（customs.json 里 exporters 的 seal）
 ASSET_TYPES = {".png": "image/png", ".jpg": "image/jpeg"}
 MAX_ASSET = 3 * 1024 * 1024
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -142,6 +148,8 @@ class App:
         self.store = edits.Store(data)
         self.invoices = invoice.InvoiceStore(data)
         self.purchases = purchase.PurchaseStore(data)
+        self.customs = customs.CustomsStore(data)
+        self.master = customs.Master()
         self.auto = autoflags.Source(data)
         self.fails: list[float] = []
         self.verifier = cf_access.AccessVerifier()
@@ -355,6 +363,15 @@ class App:
         for o in doc["orders"]:
             if pmarks.get(o["key"]):
                 o["purchased"] = pmarks[o["key"]]
+        ccfg = customs.load_config(self.data)
+        clist, cmarks = self.customs.summary()
+        kinds = list(dict.fromkeys([*[e["seal"] for e in ccfg["exporters"] if e["seal"]], SIGN_ASSET]))
+        doc["meta"]["customs"] = {**{k: ccfg[k] for k in ("destinations", "remark", "packs", "units", "pieces", "processes", "classes", "ship_months")},
+                                  "exporters": [{k: e[k] for k in ("key", "short", "name", "code", "seal")} for e in ccfg["exporters"]],
+                                  "assets": {k: int(p.stat().st_mtime) if (p := self.asset_path(k)) else 0 for k in kinds}, "list": clist}
+        for o in doc["orders"]:
+            if cmarks.get(o["key"]):
+                o["customs"] = cmarks[o["key"]]
 
     def save_invoice(self, by: str, payload) -> dict:
         by = edits.clean_name(by)
@@ -423,9 +440,12 @@ class App:
                 return p
         return None
 
+    def asset_kinds(self) -> set[str]:
+        return {*ASSET_KINDS, SIGN_ASSET, *[e["seal"] for e in customs.load_config(self.data)["exporters"] if e["seal"]]}
+
     def save_asset(self, kind: str, data: bytes) -> None:
-        if kind not in ASSET_KINDS:
-            raise EditError("只能传 logo 或公章")
+        if kind not in self.asset_kinds():
+            raise EditError("只能传 logo、公章或买方签名")
         if data.startswith(b"\x89PNG\r\n\x1a\n"):
             ext = ".png"
         elif data.startswith(b"\xff\xd8\xff"):
@@ -452,6 +472,92 @@ class App:
         short = str(doc.get("seller_short") or "").strip()
         images = {k: p.read_bytes() for k in ASSET_KINDS if (p := self.asset_path(k))}
         return f"采购订单-{no}{'-' + short if short else ''}.xlsx", purchase_xlsx.render(doc, cfg, images)
+
+    # ---- 做报关单据（customs.py）：只给有编辑权限的人
+    def _master_parts(self, cfg: dict) -> dict[str, dict]:
+        """报价主表里每个 P/N 的材质、尺寸、工艺；主表默认和 pricompare 的 config.json 在同一个文件夹，读不到就当查不到。"""
+        return self.master.lookup(Path(cfg["master"]).expanduser() if cfg["master"] else self.password_from.parent / "master.json")
+
+    def customs_draft(self, keys: list[str]) -> dict:
+        """新做一票时的默认内容：选的几个 PO 的零件，按报价主表的材质分好项。"""
+        keys = list(dict.fromkeys(k for k in keys if k))
+        if not 0 < len(keys) <= customs.MAX_ORDERS:
+            raise EditError(f"一票要选 1 到 {customs.MAX_ORDERS} 个 PO")
+        _meta, orders, _ed = self._merged()
+        cfg = customs.load_config(self.data)
+        picked = [self._find(orders, k) for k in keys]
+        return {"doc": customs.draft(picked, cfg, self._master_parts(cfg), self.customs.history(), dt.date.today().isoformat()), "saved": False}
+
+    def customs_doc(self, did: str) -> dict:
+        doc = self.customs.load().get(did)
+        if not doc:
+            raise EditError("找不到这票报关单据", 404)
+        return doc
+
+    def customs_open(self, did: str) -> dict:
+        """打开存过的一票接着改：补上合同号这些的可选项，还有每个 P/N 以前申报过的名称、单价、净重。"""
+        doc = self.customs_doc(did)
+        _meta, orders, _ed = self._merged()
+        by_key = {edits.order_key(o): o for o in orders}
+        hist = self.customs.history()
+        lines = [{**ln, "parts": [{**p, "hist": hist.get(str(p.get("pn") or "").upper())} for p in ln["parts"]]} for ln in doc["lines"]]
+        return {"doc": {**doc, "lines": lines, "choices": customs.header_choices([by_key[o["key"]] for o in doc["orders"] if o["key"] in by_key])}, "saved": True}
+
+    def save_customs(self, by: str, payload) -> dict:
+        """存一票，没填完也能存；没有编号的是新的一票。返回的 lack 是还缺什么，都齐了才能导出、打印。"""
+        by = edits.clean_name(by)
+        with self.store.lock, self.customs.lock:
+            meta, orders, _ed = self._merged()
+            if "edit_error" in meta:
+                raise EditError(meta["edit_error"], 500)
+            cfg = customs.load_config(self.data)
+            doc = customs.build(payload, {edits.order_key(o): o for o in orders}, cfg)
+            lack = customs.problems(doc, cfg)
+            saved = self.customs.load()
+            old = saved.get(doc["id"])
+            if doc["id"] and not old:
+                raise EditError("这票已经被删了，请重新做", 404)
+            if not doc["id"]:
+                doc["id"] = self.customs.next_id(saved, dt.date.today().isoformat(), cfg["id_prefix"])
+            at = edits.now_iso()
+            saved[doc["id"]] = {**doc, "complete": not lack, "saved_at": at, "saved_by": by}
+            self.customs.save(saved)
+            before = {o.get("key") for o in (old or {}).get("orders") or []}
+            for o in doc["orders"]:
+                if o["key"] not in before:
+                    self.store.append_history({"at": at, "by": by, "key": o["key"], "action": "customs", "no": doc["awb"] or doc["id"]})
+        return {**saved[doc["id"]], "lack": lack, "name": customs.file_name(doc)}
+
+    def delete_customs(self, by: str, did: str) -> None:
+        by = edits.clean_name(by)
+        with self.store.lock, self.customs.lock:
+            saved = self.customs.load()
+            doc = saved.pop(did, None)
+            if not doc:
+                raise EditError("找不到这票报关单据", 404)
+            self.customs.save(saved)
+            for o in doc["orders"]:
+                self.store.append_history({"at": edits.now_iso(), "by": by, "key": o["key"], "action": "customs_delete", "no": doc["awb"] or did})
+
+    def customs_ready(self, did: str) -> tuple[dict, dict, dict[str, Path]]:
+        """要导出 / 打印的一票：(单据, 配置, 图片)；还缺东西的不出。"""
+        doc, cfg = self.customs_doc(did), customs.load_config(self.data)
+        lack = customs.problems(doc, cfg)
+        if lack:
+            raise EditError("还不能导出：" + "；".join(lack[:6]) + ("…" if len(lack) > 6 else ""), 409)
+        seal = next(e["seal"] for e in cfg["exporters"] if e["key"] == doc["exporter"])
+        paths = {k: self.asset_path(kind) for k, kind in (("seal", seal), ("sign", SIGN_ASSET)) if kind}
+        return doc, cfg, {k: p for k, p in paths.items() if p}
+
+    def customs_file(self, did: str) -> tuple[str, bytes]:
+        doc, cfg, paths = self.customs_ready(did)
+        return f"{customs.file_name(doc)}.xlsx", customs_form.render_xlsx(doc, cfg, {k: p.read_bytes() for k, p in paths.items()})
+
+    def customs_print(self, did: str) -> dict:
+        """打印页：四张表的 HTML 和默认文件名。"""
+        doc, cfg, paths = self.customs_ready(did)
+        src = {k: f"/assets/{p.stem}?v={int(p.stat().st_mtime)}" for k, p in paths.items()}
+        return {"html": customs_form.render_html(doc, cfg, {k: p.read_bytes() for k, p in paths.items()}, src), "name": customs.file_name(doc)}
 
     def _overrides(self) -> dict:
         try:
@@ -727,11 +833,15 @@ class Handler(BaseHTTPRequestHandler):
                              {"Content-Disposition": f'attachment; filename="{name}"'})
         if path in ("/api/purchase/draft", "/api/purchase/doc", "/api/purchase/xlsx"):
             return self.purchase_get(path)
+        if path in ("/api/customs/draft", "/api/customs/doc", "/api/customs/print", "/api/customs/xlsx"):
+            return self.customs_get(path)
         if path in FONT_FILES:
             return self.font(path)
-        if path.startswith("/assets/") and path[len("/assets/"):] in ASSET_KINDS:
-            if not self.editor():  # 公章图片只给能做采购订单的人
+        if path.startswith("/assets/"):
+            if not self.editor():  # 公章图片只给能做采购订单、报关单据的人
                 return self.send(403, "forbidden", "text/plain; charset=utf-8")
+            if path[len("/assets/"):] not in self.app.asset_kinds():
+                return self.send(404, "not found", "text/plain; charset=utf-8")
             p = self.app.asset_path(path[len("/assets/"):])
             if not p:
                 return self.send(404, "not found", "text/plain; charset=utf-8")
@@ -753,9 +863,32 @@ class Handler(BaseHTTPRequestHandler):
         except EditError as e:
             return self.json_reply(e.status, {"error": str(e)})
         self.app.log_access("purchase_xlsx", self)
-        ascii_name = re.sub(r"[^A-Za-z0-9_.-]", "", (q.get("no") or [""])[0]) + ".xlsx"  # 老浏览器只认这个
+        return self.send_xlsx(name, data, (q.get("no") or [""])[0])
+
+    def send_xlsx(self, name: str, data: bytes, ascii_stem: str) -> None:
+        ascii_name = re.sub(r"[^A-Za-z0-9_.-]", "", ascii_stem) + ".xlsx"  # 老浏览器只认这个
         return self.send(200, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                          {"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"})
+
+    def customs_get(self, path: str) -> None:
+        if not self.editor():
+            return self.json_reply(403, {"error": "需要编辑密码"})
+        q = parse_qs(urlsplit(self.path).query)
+        did = (q.get("id") or [""])[0]
+        try:
+            if path == "/api/customs/draft":
+                return self.json_reply(200, self.app.customs_draft(q.get("key") or []))
+            if path == "/api/customs/doc":
+                return self.json_reply(200, self.app.customs_open(did))
+            if path == "/api/customs/print":
+                out = self.app.customs_print(did)
+                self.app.log_access("customs_print", self)
+                return self.json_reply(200, out)
+            name, data = self.app.customs_file(did)
+        except EditError as e:
+            return self.json_reply(e.status, {"error": str(e)})
+        self.app.log_access("customs_xlsx", self)
+        return self.send_xlsx(name, data, did)
 
     def do_POST(self):
         self._who_line = None
@@ -798,7 +931,7 @@ class Handler(BaseHTTPRequestHandler):
         target = "/cdn-cgi/access/logout" if self.who() is not None else "/login"
         self.redirect(target, headers={"Set-Cookie": [self.cookie_header("", 0), self.cookie_header("", 0, EDIT_COOKIE)]})
 
-    def read_json(self) -> dict | None:
+    def read_json(self, limit: int = MAX_JSON) -> dict | None:
         """网页发来的 JSON；不合规时已经回了错误，返回 None。"""
         origin = self.header("origin")
         if origin and (urlsplit(origin).hostname or "").lower() != self.host:
@@ -811,8 +944,8 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.header("content-length") or "0")
         except ValueError:
             n = -1
-        if not 0 < n <= MAX_JSON:
-            self.json_reply(413 if n > MAX_JSON else 400, {"error": "请求不对"})
+        if not 0 < n <= limit:
+            self.json_reply(413 if n > limit else 400, {"error": "请求不对"})
             return None
         try:
             body = json.loads(self.rfile.read(n).decode("utf-8"))
@@ -830,7 +963,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.json_reply(200, {"ok": True}, {"Set-Cookie": self.cookie_header("", 0, EDIT_COOKIE)})
         if path == "/api/purchase/asset":
             return self.upload_asset()
-        body = self.read_json()
+        body = self.read_json(MAX_JSON_CUSTOMS if path == "/api/customs/save" else MAX_JSON)
         if body is None:
             return
         if path == "/api/edit-login":
@@ -844,6 +977,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json_reply(e.status, {"error": str(e)})
             self.app.log_access("purchase_save", self)
             return self.json_reply(200, {"ok": True, "purchase": doc})
+        if path in ("/api/customs/save", "/api/customs/delete"):
+            try:
+                if path == "/api/customs/delete":
+                    self.app.delete_customs(body.get("by"), str(body.get("id") or ""))
+                    out = {"ok": True}
+                else:
+                    out = {"ok": True, "customs": self.app.save_customs(body.get("by"), body.get("customs"))}
+            except EditError as e:
+                return self.json_reply(e.status, {"error": str(e)})
+            self.app.log_access(path[len("/api/"):].replace("/", "_"), self)
+            return self.json_reply(200, out)
         if path == "/api/invoice/save":
             try:
                 inv = self.app.save_invoice(body.get("by"), body.get("invoice"))
@@ -864,7 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.json_reply(200, {"ok": True, "record": rec})
 
     def upload_asset(self) -> None:
-        """POST /api/purchase/asset?kind=logo|seal，请求体就是图片本身。"""
+        """POST /api/purchase/asset?kind=logo|seal|seal-xx|buyer-sign，请求体就是图片本身。"""
         if not self.editor():
             return self.json_reply(403, {"error": "需要编辑密码（点右上角「编辑」）"})
         origin = self.header("origin")

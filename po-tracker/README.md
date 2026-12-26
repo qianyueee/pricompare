@@ -9,6 +9,8 @@ po-tracker/
   autoflags.py        自动判断「已发单」「已发货」（只作提示，不改人填的字段）
   invoice.py          开 Invoice：费率默认值、检查和算钱、开过的记录（data/invoices.json）
   invoice_xlsx.py     把 invoice 写成 .xlsx（照样张的格式）
+  customs.py          做报关单据：PO → 申报的项（材质、商品编号、申报要素）、检查、存草稿（data/customs_docs.json）
+  customs_form.py     报关单 / 发票 / 装箱单 / 合同四张表的版式，一份定义出 Excel 和打印页
   edits.py            网页上的改动：检查、保存（data/edits.json）、跟进记录（data/history.jsonl）
   tracker.py          读跟单总表 .xlsx 的「订单明细」，按 WO# + 供应商汇总（只用标准库）
   import_tracker.py   把跟单总表导入成起点数据 data/orders.json（邮件那份另存 orders.mail.json）
@@ -85,6 +87,20 @@ python3 po_server.py --data ~/apps/po-tracker/data \
 - **公章**：需方默认盖凯阔公章（40 mm，压在需方名称和盖章处），预览里「需方盖凯阔公章」可以去掉，跟着这张单存下来。
 - logo、公章图片在 `data/assets/logo.png`、`seal.png`（也可以是 .jpg），**不要提交到这个公开仓库**；预览底下「上传 / 换图」（要编辑权限，PNG 或 JPG，小于 3 MB，公章用透明底 PNG）。只有有编辑权限的人能看到这两张图。没有 logo 时左上写公司名，没有公章就不盖。
 - 字体文件放 `data/fonts/`（登录后 `/fonts/…` 才给）：`Deng.ttf`、`Dengb.ttf`（等线，微软字体，从 Mac 上 Office 的 DFonts 拷，**不进仓库**）；`NotoSerifSC-Bold.otf`（思源宋体粗，OFL，从 github.com/notofonts/noto-cjk 的 `Serif/SubsetOTF/SC/` 下载）。打印前会等字体和图片下完。
+
+## 做报关单据（Zane 2026-12-26）
+
+- 要编辑权限。展开一个 PO →「做报关单」，或右上角「报关单」输 PO 号；一票里可以再加别的 PO。做完「导出 Excel」（一个文件四张表：报关单、发票、装箱单、合同）或「打印 / 存 PDF」（四页）。版式照 2026-12-10 的报关单据模版。
+- **正式申报用，查不到就空着，不猜**：红框是还没填的，没填完能存草稿，填齐了才能导出、打印（提运单号可以空，会问一声）。
+  - 零件、数量从 PO 带出来，「这票发几件」可以改（分批发），「不发」拿掉；同材质、同加工方式的并成一项，可以「挪到…」别的项或单独一项。
+  - 材质、工艺、尺寸按 P/N 查报价主表（pricompare 的 `master.json`，只读；默认和 `--password-from` 同一个文件夹，`master` 可以另指）。认得出是铝合金 / 不锈钢 / 塑胶 / 黄铜 / 氧化锆的带出商品编号和申报要素；没写的、写了两种的、别的材质都空着让人选。加工方式只分 CNC（车、铣、磨也算）和钣金，两种都写了或没写的空着。
+  - 商品名称：这一项里的 P/N 以前都申报过、叫法一样，才带出来。以前的申报单价、每件净重只写在旁边（「用上次的…」「按上次算…」），点一下才用。**PO 上的价不是申报单价，哪里都不带。**
+  - 件数、毛重、包装、合同日期、发票编号自己填；毛重按净重分到装箱单每一项。
+- 目的国按订单里的 Next Step 对（`next_step`，对不上或不止一个就空着），带出「享受 / 不享受 / 不确定是否享受」那句、合同协议号用自己的 PO（美国）还是客户的 PO（其他），美国的加「特殊关系确认」那一行。都能改。
+- 金额 = 数量 × 单价，四舍五入到分；单价最多 4 位小数。可以直接填总价，单价倒算；差在四舍五入以内就用填的总价。Excel 里金额、合计、大写是公式，发票、装箱单、合同引用报关单那张。
+- 公章：每个发货人只用自己的章（`data/assets/seal.png`、`seal-xx.png`），没有就不盖；合同上的买方签名是 `data/assets/buyer-sign.png`。都能在页面底下去掉、换图，只有编辑能看到，**不要提交到这个公开仓库**。
+- 存在 `data/customs_docs.json`（编号 `BG` + 日期 + 序号），PO 上标出来，跟进记录里记一条；以前申报过的零件可以另外放 `data/customs_history.json`（P/N → 名称、单价、每件净重、日期），新做的一票会接着用。抬头、买方放 `data/customs.json`，格式见 `deploy/customs.example.json`。
+- 接口：`GET /api/customs/draft?key=…&key=…`、`doc?id=`、`print?id=`、`xlsx?id=`，`POST /api/customs/save {by, customs}`、`/api/customs/delete {by, id}`。
 
 ## 导入跟单总表（起点数据）
 

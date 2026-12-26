@@ -47,6 +47,7 @@ const state = {
   prevLevel: null,
   inv: null, // 预览里的 invoice 草稿
   pur: null, // 预览里的采购订单草稿（purchase.js）
+  cus: null, // 正在编辑的一票报关单据（customs.js）
 };
 
 // ---------------------------------------------------------------- 小工具
@@ -382,6 +383,8 @@ function historyHtml(o) {
     if (h.action === 'add') what.push('新增这个 PO');
     if (h.action === 'invoice') what.push(`开进 invoice <b>${esc(h.no)}</b>`);
     if (h.action === 'purchase') what.push(`做采购订单 <b>${esc(h.no)}</b>`);
+    if (h.action === 'customs') what.push(`做报关单据 <b>${esc(h.no)}</b>`);
+    if (h.action === 'customs_delete') what.push(`删除报关单据 ${esc(h.no)}`);
     for (const [f, [a, b]] of Object.entries(h.changes || {})) {
       what.push(`${FIELD_LABEL[f] || f} ${esc(fmtValue(f, a))} → <b>${esc(fmtValue(f, b))}</b>`);
     }
@@ -468,6 +471,9 @@ function detail(o) {
   add('旧号', (o.aliases || []).join('、'));
   add('已开票', (o.invoiced || []).map((x) => `${x.no}（${fmtDay(x.date)}）`).join('、'));
   add('采购订单', (o.purchased || []).map((x) => `${x.no}（${fmtDay(x.date)}）`).join('、'));
+  for (const c of o.customs || []) {
+    facts.push(`<span>报关单据 <button type="button" class="btn-link" data-cus-doc="${esc(c.id)}">${esc(c.awb || c.id)}（${esc(fmtDay(c.date))}${c.complete ? '' : '，草稿'}）</button></span>`);
+  }
   add('最近邮件', fmtDateTime(o.last_mail_at));
   add('手动新增', o.source === 'manual' ? [o.created_by, fmtDateTime(o.created_at)].filter(Boolean).join(' ') : '');
   const fixed = (o.overridden || []).length ? `<span class="tag-fixed" title="${esc(o.overridden.join('、'))}">手工更正过</span>` : '';
@@ -496,7 +502,7 @@ function detail(o) {
         <h3>跟进记录</h3>${historyHtml(o)}
       </div>
       <div class="parts">
-        <h3>零件明细（${lines.length} 行）${canEdit ? `<button type="button" class="btn pur-make" data-pur="${esc(rowKey(o))}" title="按这个 PO 做给供方的采购订单（照样张的版式）">${(o.purchased || []).length ? '改采购订单' : '做采购订单'}</button>` : ''}</h3>${linesHtml}
+        <h3>零件明细（${lines.length} 行）${canEdit ? `<button type="button" class="btn pur-make" data-pur="${esc(rowKey(o))}" title="按这个 PO 做给供方的采购订单（照样张的版式）">${(o.purchased || []).length ? '改采购订单' : '做采购订单'}</button><button type="button" class="btn pur-make" data-cus="${esc(rowKey(o))}" title="按这个 PO 的零件做报关单、发票、装箱单、合同">做报关单</button>` : ''}</h3>${linesHtml}
         ${mailsHtml}
       </div>
     </div>`;
@@ -562,6 +568,7 @@ function renderHeader() {
   $('logout').hidden = !m.can_logout;
   $('add').hidden = !m.can_edit;
   $('inv-start').hidden = !m.can_edit || !m.invoice;
+  $('cus-start').hidden = !m.can_edit || !m.customs;
   // 邮箱登录的人权限按名单：不出「编辑」（输编辑密码）和「退出编辑」
   $('edit').hidden = !!m.can_edit || !!m.via_access;
   $('edit-off').hidden = !m.can_edit || !!m.edit_local || !!m.via_access;
@@ -579,7 +586,7 @@ function renderHeader() {
 
 function busy() {
   const a = document.activeElement;
-  return !!(a && a.closest && a.closest('.fu-form, dialog[open], #inv-view')) || !!document.querySelector('dialog[open]') || !!state.inv;
+  return !!(a && a.closest && a.closest('.fu-form, dialog[open], #inv-view')) || !!document.querySelector('dialog[open]') || !!state.inv || !!state.cus;
 }
 
 async function load() {

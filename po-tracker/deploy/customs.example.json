@@ -1,0 +1,19 @@
+{
+ "_说明": "复制到 data/customs.json（只在 Mac 上）再改成真的。exporters 第一个是默认发货人；seal = data/assets/ 里公章图片的名字（seal 或 seal-xx），没有这张图就不盖，不会拿别家的章顶上。next_step = 订单里 Next Step 的写法（小写）→ 目的国，没写的留空让人填。目的国规则、材质对应的商品编号和申报要素写法不写就用 customs.py 里 DEFAULT_CONFIG 的。",
+ "exporters": [
+  {
+   "key": "main",
+   "short": "（简称）",
+   "code": "（社会信用代码）/（海关编码）",
+   "name": "（公司名）",
+   "address": "（地址）",
+   "source": "（境内货源地）",
+   "clerk": "（录入员）",
+   "contact": { "name": "（报关联系人）", "phone": "（电话）", "email": "（邮箱）" },
+   "seal": "seal"
+  }
+ ],
+ "buyer": { "name": "（境外收货人）", "aeo": "非AEO互认", "address": ["（地址第一行）", "（地址第二行）"] },
+ "trade_country": "美国",
+ "next_step": { "（next step 写法）": "新加坡" }
+}

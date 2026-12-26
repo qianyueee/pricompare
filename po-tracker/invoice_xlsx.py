@@ -319,8 +319,8 @@ def image_ext(data: bytes) -> str:
     return "png" if data.startswith(b"\x89PNG") else "jpeg"
 
 
-def _drawing(images: list[dict]) -> tuple[str, str]:
-    """图片定在某一格（col/row 从 0 数）再偏移 dx/dy 磅，宽高 w/h 磅；alpha 是不透明度（0–1）。返回 drawing 和它的 rels。"""
+def _drawing(images: list[dict], names: list[str]) -> tuple[str, str]:
+    """图片定在某一格（col/row 从 0 数）再偏移 dx/dy 磅，宽高 w/h 磅；alpha 是不透明度（0–1）。names 是各图片在 xl/media/ 里的文件名。返回 drawing 和它的 rels。"""
     xdr = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"
     anchors, rels = [], []
@@ -335,7 +335,7 @@ def _drawing(images: list[dict]) -> tuple[str, str]:
             f'<xdr:blipFill><a:blip r:embed="rId{i}">{alpha}</a:blip><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
             f'<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>'
             '</xdr:pic><xdr:clientData/></xdr:oneCellAnchor>')
-        rels.append(f'<Relationship Id="rId{i}" Type="{REL}/image" Target="../media/image{i}.{image_ext(im["data"])}"/>')
+        rels.append(f'<Relationship Id="rId{i}" Type="{REL}/image" Target="../media/{names[i - 1]}"/>')
     drawing = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="{xdr}" xmlns:a="{a}" xmlns:r="{REL}">'
                + "".join(anchors) + "</xdr:wsDr>")
     return drawing, f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG}">{"".join(rels)}</Relationships>'
@@ -343,36 +343,46 @@ def _drawing(images: list[dict]) -> tuple[str, str]:
 
 def package(sheet_xml: str, styles_xml: str, sheet_name: str, images: list[dict] | None = None) -> bytes:
     """一个工作表的 .xlsx（打开时让 Excel 重算公式）。images 见 _drawing；有图片时 sheet_xml 要用 drawing=True 生成。"""
+    return workbook([{"name": sheet_name, "xml": sheet_xml, "images": images}], styles_xml)
+
+
+def workbook(sheets: list[dict], styles_xml: str) -> bytes:
+    """几个工作表的 .xlsx：sheets = [{"name", "xml", "images"}]，共用一份 styles；几张表用同一张图片时只存一份。"""
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    ooxml = "application/vnd.openxmlformats-officedocument."
+    media: dict[bytes, str] = {}
+    for s in sheets:
+        for im in s.get("images") or []:
+            media.setdefault(im["data"], f"image{len(media) + 1}.{image_ext(im['data'])}")
+    types = (f'<Override PartName="/xl/workbook.xml" ContentType="{ooxml}spreadsheetml.sheet.main+xml"/>'
+             f'<Override PartName="/xl/styles.xml" ContentType="{ooxml}spreadsheetml.styles+xml"/>')
+    if media:
+        types += '<Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>'
+    names, rels = "", ""
     buf = BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml",
-                   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                   '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        for i, s in enumerate(sheets, 1):
+            types += f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="{ooxml}spreadsheetml.worksheet+xml"/>'
+            names += f'<sheet name="{escape(s["name"], {chr(34): "&quot;"})}" sheetId="{i}" r:id="rId{i}"/>'
+            rels += f'<Relationship Id="rId{i}" Type="{REL}/worksheet" Target="worksheets/sheet{i}.xml"/>'
+            z.writestr(f"xl/worksheets/sheet{i}.xml", s["xml"])
+            if s.get("images"):
+                types += f'<Override PartName="/xl/drawings/drawing{i}.xml" ContentType="{ooxml}drawing+xml"/>'
+                drawing, drels = _drawing(s["images"], [media[im["data"]] for im in s["images"]])
+                z.writestr(f"xl/worksheets/_rels/sheet{i}.xml.rels", f'{head}<Relationships xmlns="{PKG}">'
+                           f'<Relationship Id="rId1" Type="{REL}/drawing" Target="../drawings/drawing{i}.xml"/></Relationships>')
+                z.writestr(f"xl/drawings/drawing{i}.xml", drawing)
+                z.writestr(f"xl/drawings/_rels/drawing{i}.xml.rels", drels)
+        for data, name in media.items():
+            z.writestr(f"xl/media/{name}", data)
+        z.writestr("[Content_Types].xml", f'{head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
                    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-                   '<Default Extension="xml" ContentType="application/xml"/>'
-                   '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-                   '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-                   '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
-                   + ('<Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>'
-                      '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>'
-                      if images else "")
-                   + '</Types>')
-        z.writestr("_rels/.rels", f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG}">'
+                   f'<Default Extension="xml" ContentType="application/xml"/>{types}</Types>')
+        z.writestr("_rels/.rels", f'{head}<Relationships xmlns="{PKG}">'
                    f'<Relationship Id="rId1" Type="{REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
-        z.writestr("xl/workbook.xml", f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="{MAIN}" xmlns:r="{REL}">'
-                   f'<sheets><sheet name="{escape(sheet_name, {chr(34): "&quot;"})}" sheetId="1" r:id="rId1"/></sheets>'
+        z.writestr("xl/workbook.xml", f'{head}<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets>{names}</sheets>'
                    '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>')
-        z.writestr("xl/_rels/workbook.xml.rels", f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG}">'
-                   f'<Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/>'
-                   f'<Relationship Id="rId2" Type="{REL}/styles" Target="styles.xml"/></Relationships>')
-        z.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+        z.writestr("xl/_rels/workbook.xml.rels", f'{head}<Relationships xmlns="{PKG}">{rels}'
+                   f'<Relationship Id="rId{len(sheets) + 1}" Type="{REL}/styles" Target="styles.xml"/></Relationships>')
         z.writestr("xl/styles.xml", styles_xml)
-        if images:
-            drawing, rels = _drawing(images)
-            z.writestr("xl/worksheets/_rels/sheet1.xml.rels", f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{PKG}">'
-                       f'<Relationship Id="rId1" Type="{REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>')
-            z.writestr("xl/drawings/drawing1.xml", drawing)
-            z.writestr("xl/drawings/_rels/drawing1.xml.rels", rels)
-            for i, im in enumerate(images, 1):
-                z.writestr(f"xl/media/image{i}.{image_ext(im['data'])}", im["data"])
     return buf.getvalue()

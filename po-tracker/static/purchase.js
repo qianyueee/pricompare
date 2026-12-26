@@ -408,31 +408,27 @@ function onPurChange(e) {
   }
 }
 
+// 传 logo、公章、买方签名的图片（报关单据 customs.js 也用），传完重新读一次数据；不行就抛错
+async function postAsset(kind, file) {
+  if (!/^image\/(png|jpeg)$/.test(file.type)) throw new Error('只收 PNG 或 JPG 图片');
+  if (file.size > 3 * 1024 * 1024) throw new Error('图片要小于 3 MB');
+  const r = await fetch(`/api/purchase/asset?kind=${encodeURIComponent(kind)}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': file.type },
+    body: file,
+  });
+  const doc = await r.json().catch(() => ({}));
+  if (r.status === 401) location.href = '/login';
+  if (!r.ok) throw new Error(doc.error || `HTTP ${r.status}`);
+  await load();
+}
+
 async function uploadAsset(kind, file) {
   const label = kind === 'seal' ? '公章' : 'logo';
-  if (!/^image\/(png|jpeg)$/.test(file.type)) {
-    purMsg('只收 PNG 或 JPG 图片', 'bad');
-    return;
-  }
-  if (file.size > 3 * 1024 * 1024) {
-    purMsg('图片要小于 3 MB', 'bad');
-    return;
-  }
   purMsg(`正在上传${label}…`);
   try {
-    const r = await fetch(`/api/purchase/asset?kind=${encodeURIComponent(kind)}`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': file.type },
-      body: file,
-    });
-    const doc = await r.json().catch(() => ({}));
-    if (r.status === 401) {
-      location.href = '/login';
-      return;
-    }
-    if (!r.ok) throw new Error(doc.error || `HTTP ${r.status}`);
-    await load();
+    await postAsset(kind, file);
     if (!state.pur) return;
     renderPurchase();
     purMsg(`${label}已换好，导出和打印都会用新图`, 'good');
