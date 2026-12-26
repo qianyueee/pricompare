@@ -8,6 +8,7 @@
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
 <link rel="stylesheet" href="/static/app.css" />
 <link rel="stylesheet" href="/static/purchase.css" />
+<link rel="stylesheet" href="/static/customs.css" />
 </head>
 <body>
 <header class="top">
@@ -17,6 +18,7 @@
   </div>
   <div class="top-actions">
     <button type="button" class="btn" id="inv-start" hidden title="勾选 PO，按服务费等级做 invoice">开 Invoice</button>
+    <button type="button" class="btn" id="cus-start" hidden title="做报关单、发票、装箱单、合同，或者找以前做的">报关单</button>
     <button type="button" class="btn btn-primary" id="add" hidden>新增 PO</button>
     <button type="button" class="btn" id="edit" hidden title="输编辑密码后可以改状态、写跟进">编辑</button>
     <button type="button" class="btn btn-quiet" id="edit-off" hidden title="这台设备不再能改">退出编辑</button>
@@ -154,7 +156,34 @@
   <p class="inv-msg" id="pur-msg" role="status"></p>
   <div class="pur-sheet" id="pur-sheet"></div>
 </section>
+<section class="inv-view cus-view" id="cus-view" hidden>
+  <div class="inv-bar">
+    <button type="button" class="btn" id="cus-back">← 返回列表</button>
+    <b id="cus-title"></b>
+    <button type="button" class="btn-link danger" id="cus-del" hidden>删掉这票</button>
+    <span class="inv-spacer"></span>
+    <label class="inv-by">你的名字 <input id="cus-by" maxlength="20" /></label>
+    <button type="button" class="btn" id="cus-save">存草稿</button>
+    <button type="button" class="btn" id="cus-print-btn">打印 / 存 PDF</button>
+    <button type="button" class="btn btn-primary" id="cus-xlsx">导出 Excel</button>
+  </div>
+  <p class="inv-msg" id="cus-msg" role="status"></p>
+  <div class="cus-sheet" id="cus-sheet"></div>
+</section>
 <div class="inv-print" id="inv-print"></div>
+
+<dialog id="cus-dialog" class="dlg dlg-wide cus-dlg" aria-labelledby="cus-dlg-title">
+  <form method="dialog" autocomplete="off">
+    <h2 id="cus-dlg-title">报关单据</h2>
+    <p class="dlg-help">选一个 PO 开始做，进去以后还能再加 PO。一次出报关单、发票、装箱单、合同四张。</p>
+    <div class="cus-new"><input id="cus-new" list="cus-po-list" placeholder="PO 号" aria-label="PO 号" /><button type="button" class="btn btn-primary" id="cus-new-go">做一票</button></div>
+    <p class="dlg-msg" id="cus-dlg-msg" role="status"></p>
+    <div class="cus-past-h"><b>做过的</b><input type="search" id="cus-q" placeholder="搜运单号、PO、目的国" aria-label="搜做过的报关单据" /></div>
+    <div class="cus-past" id="cus-list"></div>
+    <div class="dlg-actions"><button type="submit" class="btn">关闭</button></div>
+  </form>
+</dialog>
+<datalist id="cus-po-list"></datalist>
 
 <dialog id="past-dialog" class="dlg dlg-wide" aria-labelledby="past-title">
   <form method="dialog">
@@ -168,5 +197,6 @@
 
 <script src="/static/app.js"></script>
 <script src="/static/purchase.js"></script>
+<script src="/static/customs.js"></script>
 </body>
 </html>

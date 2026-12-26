@@ -5,6 +5,9 @@
 // Zane 11-15：Tony 的 PO 价都是含税价，所以带出来的单价 = 含税单价 ÷ (1 + 税率)，四舍五入到分。
 // Zane 12-15：可以选单价用税前价（未税，默认）还是税后价（含税，直接用 PO 上的含税单价，总计就是含税价、不出含税总计那一行），
 // 用税前价时还可以选要不要「含税总计」那一行。两个选项跟供方一起记下来，下次同一家自动带出。
+// Zane 12-21、12-23：新做的单条款最后有一句价格说明（服务器按 price_terms 加）：含税价写含 13% 增值税，兴华未税价写未税价；
+// 切换税前价/税后价、要不要含税总计、改税率时那句跟着换。
+// 打开 /?print=<订单编号> 只出这张存过的采购订单的打印版，给 purchase_cli.py 用无界面 Chrome 存 PDF。
 // 版式是 Zane 11-15 晚上定稿的正式单据：只用黑白灰，左上 logo、右边「采购订单」，标题和双方名称思源宋体、其余等线，
 // 底部双方只有盖章和日期（需方日期 = 订单日期，供方空着），需方默认盖公章。logo 和公章只放 Mac 的 data/assets/，网页上可以换图。
 // 用 app.js 里的 state、$、esc、postJSON、store、NAME_KEY、load 等。
@@ -116,8 +119,38 @@ function setPriceMode(mode) {
   }
   p.lines.forEach((l) => (l.price = purConvert(l, mode, rate)));
   p.price_mode = mode;
+  p.terms = swapPriceTerm(p.terms);
   renderPurchase();
   purMsg(mode === 'incl' ? `单价换成税后价（含 ${rate}% 税），总计就是含税价` : `单价换成税前价（未税，税率 ${rate}%）`);
+}
+
+// 自动加的那句价格说明（跟 purchase.py 的 price_term / is_price_term 一样）
+function priceTerm() {
+  const p = state.pur;
+  const kind = p.price_mode === 'incl' ? 'incl' : purShowTaxed(p) ? 'ex_taxed' : 'ex';
+  const rate = [purNum(p.tax_rate), purNum(purCfg().tax_rate)].find((r) => r > 0) || 13;
+  return String((purCfg().price_terms || {})[kind] || '').trim().split('{rate}').join(String(rate));
+}
+
+function isPriceTerm(t) {
+  const s = t.trim();
+  if (s === '价格说明：以上单价均为含税价。') return true; // 12-23 以前的写法
+  return Object.values(purCfg().price_terms || {}).some((x) => {
+    const tpl = String(x || '').trim();
+    return tpl && new RegExp(`^${tpl.split('{rate}').map((y) => y.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\d.]+')}$`).test(s);
+  });
+}
+
+// 条款里自动加的那句换成现在该写的（只换原来那句；用户删掉了就不再加）
+function swapPriceTerm(terms) {
+  const want = priceTerm();
+  const rows = String(terms || '').split('\n');
+  const i = rows.findIndex(isPriceTerm);
+  if (i < 0) return terms;
+  const rest = rows.filter((t, j) => j === i || !isPriceTerm(t));
+  if (want) rest[i] = want;
+  else rest.splice(i, 1);
+  return rest.join('\n');
 }
 
 function findPurVendor(name) {
@@ -351,7 +384,10 @@ function onPurInput(e) {
     p.sellerTouched = true;
   } else if (t.id === 'pur-tname') p.ship_to.name = t.value;
   else if (t.id === 'pur-tlines') p.ship_to.lines = t.value;
-  if (t.id === 'pur-rate') purTotals();
+  if (t.id === 'pur-rate') {
+    if (purNum(p.tax_rate) > 0) $('pur-terms').value = p.terms = swapPriceTerm(p.terms);
+    purTotals();
+  }
   if (t.id === 'pur-date' || t.id === 'pur-sname') refreshSign();
 }
 
@@ -364,6 +400,7 @@ function onPurChange(e) {
     setPriceMode(t.value);
   } else if (t.id === 'pur-showtax') {
     state.pur.show_taxed = t.checked;
+    state.pur.terms = swapPriceTerm(state.pur.terms);
     renderPurchase();
   } else if (t.id === 'pur-file' && t.files && t.files[0]) {
     uploadAsset(state.purUpKind, t.files[0]);
@@ -371,31 +408,27 @@ function onPurChange(e) {
   }
 }
 
+// 传 logo、公章、买方签名的图片（报关单据 customs.js 也用），传完重新读一次数据；不行就抛错
+async function postAsset(kind, file) {
+  if (!/^image\/(png|jpeg)$/.test(file.type)) throw new Error('只收 PNG 或 JPG 图片');
+  if (file.size > 3 * 1024 * 1024) throw new Error('图片要小于 3 MB');
+  const r = await fetch(`/api/purchase/asset?kind=${encodeURIComponent(kind)}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': file.type },
+    body: file,
+  });
+  const doc = await r.json().catch(() => ({}));
+  if (r.status === 401) location.href = '/login';
+  if (!r.ok) throw new Error(doc.error || `HTTP ${r.status}`);
+  await load();
+}
+
 async function uploadAsset(kind, file) {
   const label = kind === 'seal' ? '公章' : 'logo';
-  if (!/^image\/(png|jpeg)$/.test(file.type)) {
-    purMsg('只收 PNG 或 JPG 图片', 'bad');
-    return;
-  }
-  if (file.size > 3 * 1024 * 1024) {
-    purMsg('图片要小于 3 MB', 'bad');
-    return;
-  }
   purMsg(`正在上传${label}…`);
   try {
-    const r = await fetch(`/api/purchase/asset?kind=${encodeURIComponent(kind)}`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': file.type },
-      body: file,
-    });
-    const doc = await r.json().catch(() => ({}));
-    if (r.status === 401) {
-      location.href = '/login';
-      return;
-    }
-    if (!r.ok) throw new Error(doc.error || `HTTP ${r.status}`);
-    await load();
+    await postAsset(kind, file);
     if (!state.pur) return;
     renderPurchase();
     purMsg(`${label}已换好，导出和打印都会用新图`, 'good');
@@ -503,19 +536,37 @@ async function exportPurXlsx() {
   }
 }
 
+// 把打印版放进页面。等线字体文件大（Mac 上 data/fonts/ 有才有），等字体和 logo、公章都下完再打印，不然 PDF 里会是别的字体或者缺图
+async function fillPrint(d) {
+  const box = $('inv-print');
+  box.innerHTML = purPrintHtml(d);
+  const fonts = document.fonts
+    ? ['400 12px "PO DengXian"', '700 12px "PO DengXian"', '700 12px "PO Serif"'].map((f) => document.fonts.load(f, '采购订单需方供方'))
+    : [];
+  const imgs = [...box.querySelectorAll('img')].map((i) => (i.decode ? i.decode() : Promise.resolve()));
+  await Promise.all([...fonts, ...imgs].map((x) => x.catch(() => {})));
+}
+
+// /?print=<订单编号>：页面上只有这张存过的采购订单的打印版
+async function printPage(no) {
+  try {
+    const [m, r] = await Promise.all(['/api/orders', `/api/purchase/doc?no=${encodeURIComponent(no)}`].map((u) => fetch(u, { cache: 'no-store', credentials: 'same-origin' })));
+    const doc = await r.json().catch(() => ({}));
+    if (!r.ok || !m.ok) throw new Error(doc.error || `HTTP ${r.status}`);
+    state.meta = (await m.json()).meta || {};
+    await fillPrint(doc.doc);
+    document.title = `采购订单-${no}`;
+  } catch (e) {
+    $('inv-print').textContent = `打不开采购订单 ${no}：${e.message || e}`;
+  }
+}
+
 async function printPurchase() {
   try {
     const d = await savePurchase();
     if (!d) return;
-    const box = $('inv-print');
-    box.innerHTML = purPrintHtml(d);
-    // 等线字体文件大（Mac 上 data/fonts/ 有才有），等字体和 logo、公章都下完再打印，不然 PDF 里会是别的字体或者缺图
     purMsg('正在准备打印（第一次要下载字体，稍等）…');
-    const fonts = document.fonts
-      ? ['400 12px "PO DengXian"', '700 12px "PO DengXian"', '700 12px "PO Serif"'].map((f) => document.fonts.load(f, '采购订单需方供方'))
-      : [];
-    const imgs = [...box.querySelectorAll('img')].map((i) => (i.decode ? i.decode() : Promise.resolve()));
-    await Promise.all([...fonts, ...imgs].map((x) => x.catch(() => {})));
+    await fillPrint(d);
     purMsg(`已保存 ${d.no}`, 'good');
     const title = document.title;
     document.title = `采购订单-${d.no}${d.seller_short ? `-${d.seller_short}` : ''}`; // 存 PDF 时默认文件名
@@ -573,6 +624,8 @@ function initPurchase() {
     const b = e.target.closest('[data-pur]');
     if (b) openPurchase(b.dataset.pur);
   });
+  const no = new URLSearchParams(location.search).get('print');
+  if (no) printPage(no);
 }
 
 initPurchase();

@@ -1,0 +1,97 @@
+/* ---------- 做报关单据：编辑页 ---------- */
+body.customing > :not(.cus-view):not(.inv-print):not(.toast):not(dialog):not(.top) { display: none !important; }
+body.customing .top-actions { display: none; }
+
+.cus-sheet { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; font-size: 13px; }
+.cus-sheet input:not([type="checkbox"]):not([type="file"]), .cus-sheet select, .cus-sheet textarea {
+  width: 100%; min-width: 0; height: 30px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px;
+  background: var(--card); color: var(--text); font: inherit;
+}
+.cus-sheet textarea { height: auto; padding: 5px 6px; line-height: 1.45; resize: vertical; }
+.cus-sheet input:focus, .cus-sheet select:focus, .cus-sheet textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.cus-sheet .need { border-color: var(--u-red) !important; background: var(--u-red-tint) !important; }
+.cus-sheet .btn-link { margin: 0; }
+
+.cus-pos { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 14px; }
+.cus-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 10px; border-radius: 14px; background: var(--st-blue-bg); color: var(--st-blue); }
+.cus-chip .btn-link { font-size: 16px; line-height: 1; padding: 2px 6px; }
+.cus-addpo { display: inline-flex; gap: 6px; }
+.cus-addpo input { width: 170px !important; }
+.cus-addpo .btn { height: 30px; padding: 0 10px; }
+
+.cus-f { display: block; min-width: 0; }
+.cus-f > span:first-child { display: block; margin-bottom: 3px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.cus-f > .btn-link, .cus-picks { display: inline-block; margin-top: 3px; font-size: 12px; text-align: left; }
+.cus-picks { color: var(--muted); }
+.cus-picks .btn-link { margin-right: 4px; }
+.cus-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; align-items: start; }
+.cus-grid .w2 { grid-column: span 2; }
+.cus-grid .w3 { grid-column: span 3; }
+.cus-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cus-ck { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.cus-grid .cus-ck { padding-top: 24px; }
+.cus-ck input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+
+.cus-lines-h { display: flex; align-items: baseline; gap: 14px; margin: 18px 0 8px; }
+.cus-lines-h h3 { margin: 0; font-size: 14px; }
+.cus-item { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 8px; margin-bottom: 10px; }
+.cus-row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-start; margin-bottom: 8px; }
+.cus-no { flex: 0 0 22px; padding-top: 24px; color: var(--muted); }
+.cus-row .cus-f { flex: 1 1 90px; }
+.cus-row .f-cls { flex: 0 1 92px; }
+.cus-row .f-hs { flex: 0 1 112px; }
+.cus-row .f-name { flex: 2 1 150px; }
+.cus-row .f-qty { flex: 0 0 52px; }
+.cus-row .f-unit { flex: 0 0 58px; }
+.cus-row .f-num { flex: 1 1 96px; max-width: 150px; }
+.cus-row .f-size { flex: 1 1 130px; max-width: 200px; }
+.cus-row .f-el { flex: 5 1 320px; }
+.cus-row output { display: block; height: 30px; line-height: 30px; font-weight: 650; }
+.cus-row .f-num input { text-align: right; }
+.cus-row .f-el + .f-num input, .cus-row .f-num input[data-f="strength"] { text-align: left; }
+
+.cus-parts-wrap { overflow-x: auto; }
+.cus-parts { width: 100%; min-width: 820px; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.cus-parts th:nth-child(1) { width: 70px; }
+.cus-parts th:nth-child(2) { width: 150px; }
+.cus-parts th:nth-child(4) { width: 26%; }
+.cus-parts th:nth-child(5) { width: 92px; }
+.cus-parts th:nth-child(6) { width: 126px; }
+.cus-parts th { text-align: left; font-weight: 500; color: var(--muted); padding: 3px 6px; border-top: 1px dashed var(--line); }
+.cus-parts td { padding: 4px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+.cus-parts td.q { width: 92px; }
+.cus-parts input.num { text-align: right; height: 26px; }
+.cus-parts select { width: 78px !important; height: 26px; font-size: 12px; }
+
+.cus-total { display: flex; flex-wrap: wrap; gap: 6px 22px; padding: 10px 12px; border-radius: 8px; background: var(--hover); }
+.cus-assets { display: flex; flex-wrap: wrap; gap: 8px 26px; margin-top: 14px; }
+.cus-asset { display: inline-flex; align-items: center; gap: 8px; }
+
+.cus-dlg { width: min(860px, calc(100vw - 32px)); }
+.cus-new, .cus-past-h { display: flex; align-items: center; gap: 8px; }
+.cus-new input, .cus-past-h input { height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; }
+.cus-new input { width: 220px; }
+.cus-past-h { justify-content: space-between; margin-bottom: 6px; }
+.cus-past { max-height: 46vh; overflow: auto; margin-bottom: 12px; }
+
+/* ---------- 打印 / 存 PDF：四张表各占一页 A4，每格的字号、边框、宽高由服务器（customs_form.py）写在格子上 ---------- */
+.cus-page { page: cus; break-after: page; }
+.cus-page:last-child { break-after: auto; }
+.cus-form { position: relative; margin: 0 auto; color: #000; }
+.cus-form table { border-collapse: collapse; table-layout: fixed; }
+.cus-form td { line-height: 1.22; white-space: pre-wrap; box-sizing: border-box; }
+.cus-form tr { break-inside: avoid; }
+.cus-nb { white-space: nowrap; }
+.cus-form img { position: absolute; mix-blend-mode: multiply; }
+@page cus { size: A4; margin: 30pt; }
+
+@media (max-width: 900px) {
+  .cus-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cus-grid .w3 { grid-column: span 2; }
+}
+@media (max-width: 760px) {
+  .cus-sheet { padding: 14px 12px; }
+  .cus-sheet input:not([type="checkbox"]):not([type="file"]), .cus-sheet select, .cus-sheet textarea { font-size: 16px; }
+  .cus-row .f-num, .cus-row .f-size { max-width: none; }
+  .cus-row .f-el { flex-basis: 100%; }
+}
