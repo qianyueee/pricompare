@@ -49,6 +49,22 @@ const HC = { batch: BATCH, vendorSlot: J, vendorId: 'hc', vendorDisplay: 'HC' }
 const kitInputs = (tiers: number[], members: { pn: string; per: number }[], pn = '0842828-002'): AddRowInput[] =>
   tiers.map((qty) => ({ pn, rev: 'aa', qty, kit: { members } }))
 
+describe('套件合计行：报价单号', () => {
+  const V = KK_COL.quoteNo
+  const kitV = (vals: (string | null)[], extra = '') => {
+    const parts = vals.map((v, k) => row({ 1: BATCH, 3: `P-${k}`, 6: 1, [I]: 10, [V]: v }))
+    const kit = row({ 1: BATCH, 3: 'KIT', 6: 1, [AE]: `KIT合计：${vals.map((_, k) => `P-${k}×1`).join(' + ')}${extra}` })
+    return refreshKitTotals(mkMaster([...parts, kit])).master.rows.at(-1)!.cells[V]
+  }
+
+  it('各零件同一个单号才写；清单里有、总表里还没有行的零件不管', () => {
+    expect(kitV(['KZ20261202B', 'KZ20261202B'])).toBe('KZ20261202B')
+    expect(kitV(['KZ20261202B', 'KZ20261202B'], ' + NO-ROW×2')).toBe('KZ20261202B')
+    expect(kitV(['KZ20261202B', 'KZ20261204F'])).toBeNull()
+    expect(kitV(['KZ20261202B', null])).toBeNull()
+  })
+})
+
 describe('套件合计行：标记', () => {
   it('AE 列「KIT合计：A×1 + B×2」认得出，用量不写按 1，全角冒号/加号、x/* 都认', () => {
     const t = formatKitSpec([

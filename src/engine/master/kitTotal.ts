@@ -326,8 +326,10 @@ function totalCells(
     usd += v * m.per
   })
   out.set(KK_COL.quoteEa, usdAny ? round2(usd) : null)
-  const vs = [...new Set(picked.map((r) => textOf(r?.cells[KK_COL.quoteNo])))]
-  out.set(KK_COL.quoteNo, vs.length === 1 && vs[0] ? (picked[0]!.cells[KK_COL.quoteNo] ?? null) : null)
+  // V：各零件都是同一个报价单号才写；总表里没有行的零件（没询过价）不管
+  const rowsOf = picked.filter((r) => r !== null)
+  const vs = [...new Set(rowsOf.map((r) => textOf(r.cells[KK_COL.quoteNo])))]
+  out.set(KK_COL.quoteNo, vs.length === 1 && vs[0] ? (rowsOf[0]!.cells[KK_COL.quoteNo] ?? null) : null)
   return out
 }
 
