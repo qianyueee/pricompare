@@ -279,7 +279,7 @@ describe('套件合计行：兄弟批次、[客供] 标记', () => {
     const rows = [
       ...parts(),
       row({ 0: 5, 1: B1, 3: 'P-4', 6: 2, [J]: 20 }),
-      row({ 0: 6, 1: B1, 3: 'P-4', 6: 1, [I]: 25, [J]: 22 }),
+      row({ 0: 6, 1: B1, 3: 'P-4', 6: 5, [I]: 25, [J]: 22 }),
       row({ 0: 7, 1: B1, 3: 'P-5', 6: 1, [H]: 40, [I]: '无', [J]: 40 }),
       row({ 0: 8, 1: B1, 3: 'KIT-1', 6: 1, [I]: 300, 29: 'ZTL:总成单价300为装配费及配件费用' }),
       kitRow('KIT合计：P-1×1 + P-2×2 + P-3×1 + P-4×2 + P-5×1 + P-9×1 + P-6×1[客供]'),
@@ -288,14 +288,14 @@ describe('套件合计行：兄弟批次、[客供] 标记', () => {
     const kit = 8
     expect(m.rows[kit]!.cells[I]).toBe(130)
     expect(m.rows[kit]!.cells[H]).toBe(100 + 50 * 2 + 30 + 40)
-    // 零件行：P-2 写「没优势」，P-4（2 件那行）写「只报1件」，P-5 人写的「无」不动
-    expect([m.rows[1]!.cells[I], m.rows[4]!.cells[I], m.rows[6]!.cells[I]]).toEqual(['没优势', '只报1件', '无'])
+    // 零件行：P-2 写「没优势」，P-4（2 件那行）写「只报5件」（只报了更大的档，不能拿来用），P-5 人写的「无」不动
+    expect([m.rows[1]!.cells[I], m.rows[4]!.cells[I], m.rows[6]!.cells[I]]).toEqual(['没优势', '只报5件', '无'])
     const info = kitBreakdown(m.rows).get(kit)!
     const ztl = info.cols.find((c) => c.col === I)!
     expect(ztl).toMatchObject({ label: 'ZTL', subtotal: 130, quoted: 2, count: 6 })
     expect(ztl.missing).toEqual([
       { pn: 'P-2', per: 2, reason: '价格没优势', note: '没报，原话「我们价格没有优势，所以没报」' },
-      { pn: 'P-4', per: 2, reason: '只报了 1 件档 ¥25' },
+      { pn: 'P-4', per: 2, reason: '只报了 5 件档 ¥25' },
       { pn: 'P-5', per: 1, reason: '写了「无」' },
       { pn: 'P-9', per: 1, reason: '这一组没询这个零件' },
     ])
@@ -309,7 +309,7 @@ describe('套件合计行：兄弟批次、[客供] 标记', () => {
     expect(info.ownRow).toEqual([{ col: I, label: 'ZTL', price: 300, note: '总成单价300为装配费及配件费用' }])
     const tip = kitCellTip(info, I)
     expect(tip).toContain('ZTL 报了 2/6 项，合计 130 只加了报了的；没报的 4 项：')
-    expect(tip).toContain('· P-4×2：只报了 1 件档 ¥25')
+    expect(tip).toContain('· P-4×2：只报了 5 件档 ¥25')
     expect(tip).toContain('不含：P-6（客供）')
     expect(tip).toContain('总成行另报 ZTL ¥300，没加进合计（总成单价300为装配费及配件费用）')
     // 网页上金额后面加的字：缺几项就写几项；U 跟 H 走；没有明细的列、不是合计的行不加
@@ -364,6 +364,39 @@ describe('套件合计行：兄弟批次、[客供] 标记', () => {
     // 这家后来不算回过价了（价删了）：原来写的「未报」清掉，备注说了原因的照留
     const cleared = applyMasterOp(m, { kind: 'setCells', cells: [{ row: 0, col: I, value: null }] }).master
     expect(cleared.rows.slice(1, 7).map((r) => r.cells[I])).toEqual(['外购件', '做不了', '见备注', null, null, null])
+  })
+
+  it('没有对应的数量档：用这家报过的低一档的价，算已报；只报了更大的档、或说了不报的还是缺', () => {
+    const kit = (qty: number) => row({ 1: B1, 3: 'KIT-1', 5: 'KIT TOTAL 套件合计', 6: qty, 30: 'KIT合计：A-1×1 + A-2×2' })
+    const rows = [
+      row({ 0: 1, 1: B1, 3: 'A-1', 6: 5, [I]: 100, [J]: 90, [H]: 95 }),
+      row({ 0: 2, 1: B1, 3: 'A-1', 6: 10, [I]: 80, [J]: 70, [H]: 75 }),
+      row({ 0: 3, 1: B1, 3: 'A-1', 6: 30, [I]: 60, [J]: 50, [H]: 55 }),
+      row({ 0: 4, 1: B1, 3: 'A-2', 6: 10, [J]: 20, [H]: 20 }),
+      row({ 0: 5, 1: B1, 3: 'A-2', 6: 15, [J]: 18, [K]: 9, [H]: 18 }),
+      row({ 0: 6, 1: B1, 3: 'A-2', 6: 20, [I]: 15, [H]: 15, 29: 'SKW:没优势' }),
+      kit(5), // A-2 要 10 件
+      kit(10), // A-2 要 20 件
+      kit(30), // A-2 要 60 件：没有这一档的行
+    ]
+    const m = applyMasterOp(mkMaster(rows), { kind: 'setCells', cells: [] }).master
+    // ZTL 只有 20 件档：5 套缺 A-2（不用更大的档）；30 套用 20 件档
+    expect([6, 7, 8].map((i) => m.rows[i]!.cells[I])).toEqual([100, 80 + 15 * 2, 60 + 15 * 2])
+    // HC 只报 10/15 件：10 套、30 套都用 15 件档
+    expect([6, 7, 8].map((i) => m.rows[i]!.cells[J])).toEqual([90 + 20 * 2, 70 + 18 * 2, 50 + 18 * 2])
+    // H 按这一档的行；没有这一档的行也用低一档的；U 和 H 用同一行
+    expect([6, 7, 8].map((i) => m.rows[i]!.cells[H])).toEqual([95 + 20 * 2, 75 + 15 * 2, 55 + 15 * 2])
+    expect(m.rows[8]!.cells[U]).toBe(quoteEaFor(m.rows[2]!.cells).value! + quoteEaFor(m.rows[5]!.cells).value! * 2)
+    const infos = kitBreakdown(m.rows)
+    expect([6, 7, 8].map((i) => kitMissingText(infos.get(i), I))).toEqual(['缺一项', '', ''])
+    expect([6, 7, 8].map((i) => kitMissingText(infos.get(i), J))).toEqual(['', '', ''])
+    const tip = kitCellTip(infos.get(7), J)
+    expect(tip).toBe('1 项没有对应的数量档，用了低一档的价：\n· A-2×2：要 20 件，用的 15 件档 ¥18')
+    // SKW 这一档说了没优势：不拿 15 件档的价顶上
+    expect(m.rows[5]!.cells[K]).toBe('没优势')
+    expect(m.rows[7]!.cells[K]).toBe(null)
+    // 再算一遍不变
+    expect(refreshKitTotals(m).changed).toBe(0)
   })
 
   it('缺几项写成中文数字', () => {
