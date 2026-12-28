@@ -4,6 +4,7 @@ import { toExcelTsv } from './copy'
 import { isKitTotalRow } from './kitSpec'
 import { kitBreakdown, type KitRowInfo } from './kitTotal'
 import { isDataRow, type MasterCell, type MasterData, type MasterRow } from './model'
+import { pnKey, pnSuffixRev, revKey } from './pnKey'
 
 /**
  * NEGO 谈判比价（参照用户汇总表的 NEGO sheet）：
@@ -13,8 +14,6 @@ import { isDataRow, type MasterCell, type MasterData, type MasterRow } from './m
 
 const VENDOR_SLOTS = KK_VENDOR_COLS.map((v) => v.col)
 const SLOT_LABEL = new Map(KK_VENDOR_COLS.map((v) => [v.col, v.header]))
-
-const normPn = (v: MasterCell | string): string => String(v ?? '').trim().toUpperCase()
 
 function cellNum(v: MasterCell | undefined): number | null {
   if (v === null || v === undefined) return null
@@ -31,29 +30,96 @@ const round6 = (n: number): number => Math.round(n * 1e6) / 1e6
 
 export interface PnTier {
   qty: number | null
+  /** 这一档最靠下（最近）的一行：Rev、描述、批次看它 */
   rowIndex: number
   excelRow: number
   batch: string
+  /** 这一档的版本（最近一行没写时看上面的行） */
+  rev: string
+  /** 各家的价取自哪一行（slot → 行）；这家没有可用的报价 → 没有这一项 */
+  from: Record<number, number>
+}
+
+/** 每个零件号在哪几行：同一份总表只算一次（比价页每次输入都会重新查） */
+const pnRowsCache = new WeakMap<readonly MasterRow[], Map<string, number[]>>()
+
+function rowsOfPn(master: MasterData, pn: string): readonly number[] {
+  const key = pnKey(pn)
+  if (!key) return []
+  let index = pnRowsCache.get(master.rows)
+  if (!index) {
+    index = new Map()
+    for (const [i, row] of master.rows.entries()) {
+      const k = pnKey(row.cells[KK_COL.pn])
+      if (!k || !isDataRow(row)) continue
+      const list = index.get(k)
+      if (list) list.push(i)
+      else index.set(k, [i])
+    }
+    pnRowsCache.set(master.rows, index)
+  }
+  return index.get(key) ?? []
+}
+
+const rowRev = (row: MasterRow): string => revKey(row.cells[KK_COL.rev]) || pnSuffixRev(row.cells[KK_COL.pn])
+
+/**
+ * 价格格里这些字只表示这次没有价（没问这家、还没报、只报了别的档），接着往上找这家更早的报价。
+ * 写了别的话（没优势、做不了、按组装件报了、800（100片）…）就是这家最近一次的答复，更早的价不再用
+ */
+const NO_ANSWER_RE = /^(?:无|未报|见备注|只报.*|TDB|TBD|[/\-—?？]*)$/i
+
+/**
+ * 同一零件、同一数量的几行 → 这一档各家用哪一行的价（Zane 2026-12-28）：
+ * 每家各取同 Rev 最近一次报的价。只看最靠下的一行会漏价：那一行可能是刚询价、还没人报的预建行，
+ * 也可能只有一家的价（Consolidated 表的行只有凯维的价）。Rev 没写的行当作同 Rev。
+ * 套件合计行是按自己那一批算好的总价，不和别的行混着取。
+ */
+function tierPriceRows(master: MasterData, idxs: readonly number[]): { rev: string; from: Record<number, number> } {
+  const last = master.rows[idxs[idxs.length - 1]!]!
+  const newestFirst = isKitTotalRow(last)
+    ? [idxs[idxs.length - 1]!]
+    : [...idxs].reverse().filter((i) => !isKitTotalRow(master.rows[i]!))
+  const revRow = newestFirst.map((i) => master.rows[i]!).find((r) => rowRev(r) !== '')
+  const rev = revRow ? rowRev(revRow) : ''
+  const same = newestFirst.filter((i) => ['', rev].includes(rowRev(master.rows[i]!)))
+  const from: Record<number, number> = {}
+  for (const slot of VENDOR_SLOTS) {
+    for (const i of same) {
+      const v = master.rows[i]!.cells[slot]
+      if (cellNum(v) !== null) {
+        from[slot] = i
+        break
+      }
+      if (!NO_ANSWER_RE.test(cellStr(v).trim())) break
+    }
+  }
+  return { rev: revRow ? cellStr(revRow.cells[KK_COL.rev]).trim() || rev : '', from }
 }
 
 /**
- * 某 P/N 在总表里的有效数量档：同一数量多次询价取最靠下（最近）一行；按数量升序。
+ * 某 P/N 在总表里的有效数量档：同一数量多次询价算一档，各家的价按 tierPriceRows 取；按数量升序。
  * 供界面显示 "几/几/几" 提示。
  */
 export function pnTiers(master: MasterData, pn: string): PnTier[] {
-  const target = normPn(pn)
-  if (!target) return []
-  const byQty = new Map<string, PnTier>()
-  master.rows.forEach((row, rowIndex) => {
-    if (!isDataRow(row)) return
-    if (normPn(row.cells[KK_COL.pn]) !== target) return
-    const qty = cellNum(row.cells[KK_COL.qty])
-    const key = qty === null ? '?' : String(qty)
-    // 靠后的行覆盖靠前的（最近一次询价优先）
-    byQty.set(key, { qty, rowIndex, excelRow: rowIndex + 2, batch: cellStr(row.cells[KK_COL.name]) })
-  })
-  return [...byQty.values()].sort((a, b) => (a.qty ?? Infinity) - (b.qty ?? Infinity))
+  const byQty = new Map<number | null, number[]>()
+  for (const i of rowsOfPn(master, pn)) {
+    const qty = cellNum(master.rows[i]!.cells[KK_COL.qty])
+    const list = byQty.get(qty)
+    if (list) list.push(i)
+    else byQty.set(qty, [i])
+  }
+  return [...byQty.entries()]
+    .map(([qty, idxs]) => {
+      const rowIndex = idxs[idxs.length - 1]!
+      const batch = cellStr(master.rows[rowIndex]!.cells[KK_COL.name])
+      return { qty, rowIndex, excelRow: rowIndex + 2, batch, ...tierPriceRows(master, idxs) }
+    })
+    .sort((a, b) => (a.qty ?? Infinity) - (b.qty ?? Infinity))
 }
+
+/** 这一档有没有哪家报了价 */
+export const isPricedTier = (t: PnTier): boolean => Object.keys(t.from).length > 0
 
 export interface NegoLine {
   rowIndex: number
@@ -66,6 +132,8 @@ export interface NegoLine {
   unit: Record<number, number | null>
   /** 套件合计行：只报了一部分零件的那几家各缺几项（slot → 几项）；别的行没有 */
   missing?: Record<number, number>
+  /** 价不在 rowIndex 那一行、取自更早一次询价的那几家（slot → 哪一行、哪一批） */
+  older?: Record<number, { rowIndex: number; batch: string }>
 }
 
 /** 套件合计行的缺项明细：同一份总表只算一次（比价页每次输入都会重新取行） */
@@ -81,21 +149,42 @@ function kitMissingCounts(master: MasterData, rowIndex: number): Record<number, 
   return cols.length > 0 ? Object.fromEntries(cols.map((c) => [c.col, c.missing.length])) : undefined
 }
 
-export function buildNegoLine(master: MasterData, rowIndex: number, qtyOverride?: number | null): NegoLine {
+/** 总表的一行 → 比价行；给了 tier 时各家的价按这一档的取价行来（可能在更早的行里） */
+export function buildNegoLine(
+  master: MasterData,
+  rowIndex: number,
+  qtyOverride?: number | null,
+  tier?: PnTier,
+): NegoLine {
   const row = master.rows[rowIndex]
   const cells = row?.cells ?? []
   const unit: Record<number, number | null> = {}
-  for (const slot of VENDOR_SLOTS) unit[slot] = cellNum(cells[slot])
+  const older: NonNullable<NegoLine['older']> = {}
+  for (const slot of VENDOR_SLOTS) {
+    const i = tier ? tier.from[slot] : rowIndex
+    const src = i === undefined ? undefined : master.rows[i]
+    unit[slot] = cellNum(src?.cells[slot])
+    if (i !== undefined && i !== rowIndex) older[slot] = { rowIndex: i, batch: cellStr(src!.cells[KK_COL.name]) }
+  }
   const missing = kitMissingCounts(master, rowIndex)
   return {
     rowIndex,
     pn: cellStr(cells[KK_COL.pn]),
-    rev: cellStr(cells[KK_COL.rev]),
+    rev: cellStr(cells[KK_COL.rev]) || (tier?.rev ?? ''),
     description: cellStr(cells[KK_COL.description]),
     qty: qtyOverride !== undefined ? qtyOverride : cellNum(cells[KK_COL.qty]),
     unit,
     ...(missing ? { missing } : {}),
+    ...(Object.keys(older).length > 0 ? { older } : {}),
   }
+}
+
+/** 一条比价行的价来自总表哪几行（总表格式的复制、导出用），按原表顺序；一家都没报 → 最近那一行 */
+export function negoPriceRows(line: NegoLine): number[] {
+  const rows = VENDOR_SLOTS.filter((s) => line.unit[s] !== null && line.unit[s] !== undefined).map(
+    (s) => line.older?.[s]?.rowIndex ?? line.rowIndex,
+  )
+  return rows.length === 0 ? [line.rowIndex] : [...new Set(rows)].sort((a, b) => a - b)
 }
 
 export interface PnResolution {
@@ -109,7 +198,7 @@ export interface PnResolution {
 
 /**
  * 比价页自由输入解析：给定 P/N 与下单数量，找到取价档位。
- * qty 精确命中某档 → 该档；否则按阶梯语义取 ≤qty 的最大档；比最小档还小 → 最小档；
+ * qty 精确命中某档 → 该档；否则按阶梯语义取 ≤qty 的最大档；比最小档还小 → 最小档（都只在有报价的档里找）；
  * qty 未填 → 只返回档位列表（界面在数量格中以 "1/3/6" 占位提示）。
  */
 export function resolveNegoInput(master: MasterData, pn: string, qty: number | null): PnResolution {
@@ -119,11 +208,13 @@ export function resolveNegoInput(master: MasterData, pn: string, qty: number | n
   const numeric = tiers.filter((t): t is PnTier & { qty: number } => t.qty !== null)
   let used: PnTier | null = numeric.find((t) => t.qty === qty) ?? null
   if (!used && numeric.length > 0) {
-    const below = numeric.filter((t) => t.qty <= qty)
-    used = below.length > 0 ? below[below.length - 1]! : numeric[0]!
+    const priced = numeric.filter(isPricedTier)
+    const pool = priced.length > 0 ? priced : numeric
+    const below = pool.filter((t) => t.qty <= qty)
+    used = below.length > 0 ? below[below.length - 1]! : pool[0]!
   }
   if (!used) used = tiers[0]! // 只有数量为空（'?'）的档
-  return { tiers, usedTier: used, line: buildNegoLine(master, used.rowIndex, qty) }
+  return { tiers, usedTier: used, line: buildNegoLine(master, used.rowIndex, qty, used) }
 }
 
 /**
@@ -131,19 +222,19 @@ export function resolveNegoInput(master: MasterData, pn: string, qty: number | n
  * 数量 = 该档数量（总价按档算），顺序同 tiers（数量升序）。
  */
 export function negoTierLines(master: MasterData, tiers: PnTier[]): NegoLine[] {
-  return tiers.map((t) => buildNegoLine(master, t.rowIndex))
+  return tiers.map((t) => buildNegoLine(master, t.rowIndex, undefined, t))
 }
 
 /**
- * 比价页行按零件号合并：同一零件号（忽略大小写/首尾空白）只保留先出现的一行（含其数量），
+ * 比价页行按零件号合并：同一零件号（忽略大小写/首尾空白/版本后缀）只保留先出现的一行（含其数量），
  * 后面的重复丢弃；零件号为空的行（末尾空行 / 正在输入）原样保留。
- * 粘贴一列、Ctrl+B 选行、手输提交三条入口共用。
+ * Ctrl+B 选行、手输提交用；粘贴见 negoPaste.ts（同一规则，另外提示合并了哪些）。
  */
 export function dedupeNegoLinesByPn<T extends { pn: string; qty: number | null }>(lines: T[]): T[] {
   const seen = new Set<string>()
   const out: T[] = []
   for (const l of lines) {
-    const key = normPn(l.pn)
+    const key = pnKey(l.pn)
     if (key === '') {
       out.push(l)
       continue
@@ -170,10 +261,11 @@ export function tierQtys(master: MasterData, pn: string): number[] {
 }
 
 /**
- * 数量格没填直接按 Tab：取该件在总表里的最小数量档；查不到或只有空数量档 → null（留空）。
+ * 数量格没填直接按 Tab：取该件在总表里有报价的最小数量档（都还没报价时取最小档）；查不到或只有空数量档 → null（留空）。
  */
 export function minQtyFor(master: MasterData, pn: string): number | null {
-  return tierQtys(master, pn)[0] ?? null
+  const tiers = pnTiers(master, pn).filter((t) => t.qty !== null)
+  return (tiers.find(isPricedTier) ?? tiers[0])?.qty ?? null
 }
 
 /**
@@ -205,8 +297,11 @@ export interface NegoSummaryLine extends NegoLine {
 export interface NegoSummary {
   vendors: NegoVendor[]
   lines: NegoSummaryLine[]
-  perVendor: { slot: number; label: string; sum: number; missing: number }[]
+  /** missing = 没报价、没加进 sum 的行数；partial = 加进去了、但只报了一部分零件的套件行数（没有就没有这一项） */
+  perVendor: { slot: number; label: string; sum: number; missing: number; partial?: number }[]
   optimalSum: number
+  /** 没有最优总价、没加进 optimalSum 的行数（各家都没报，或套件各家都缺项） */
+  optimalMissing: number
 }
 
 export function buildNegoSummary(lines: NegoLine[]): NegoSummary {
@@ -229,19 +324,53 @@ export function buildNegoSummary(lines: NegoLine[]): NegoSummary {
   const perVendor = vendors.map(({ slot, label }) => {
     let sum = 0
     let missing = 0
+    let partial = 0
     for (const l of summaryLines) {
       const t = l.totals[slot]
-      if (t === null || t === undefined) missing++
-      else sum += t
+      if (t === null || t === undefined) {
+        missing++
+        continue
+      }
+      sum += t
+      if (l.missing?.[slot]) partial++
     }
-    return { slot, label, sum: round6(sum), missing }
+    return { slot, label, sum: round6(sum), missing, ...(partial > 0 ? { partial } : {}) }
   })
   const optimalSum = round6(summaryLines.reduce((s, l) => s + (l.optimalTotal ?? 0), 0))
-  return { vendors, lines: summaryLines, perVendor, optimalSum }
+  const optimalMissing = summaryLines.filter((l) => l.optimalTotal === null).length
+  return { vendors, lines: summaryLines, perVendor, optimalSum, optimalMissing }
+}
+
+/** 一行都没有最优总价时不写 0（0 会让人以为不要钱） */
+export const optimalSumOf = (s: NegoSummary): number | null =>
+  s.lines.length > 0 && s.optimalMissing === s.lines.length ? null : s.optimalSum
+
+/**
+ * 复制 / 导出的比价表最后一列 Note 的内容（表内全英文）：哪家的套件缺几项、哪行没有最优价、合计里少算了什么。
+ * 没有要说明的 → null，表里就没有这一列（布局和以前一样）。
+ */
+export function negoNotes(s: NegoSummary): { lines: string[]; total: string } | null {
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+  const lines = s.lines.map((l) => {
+    const partial = s.vendors.filter((v) => l.missing?.[v.slot])
+    if (partial.length > 0) {
+      return `Incomplete kit: ${partial.map((v) => `${v.label} missing ${count(l.missing![v.slot]!, 'part')}`).join(', ')}`
+    }
+    if (l.minUnit === null) return 'No quote'
+    return l.qty === null ? 'No quantity' : ''
+  })
+  if (lines.every((t) => t === '')) return null
+  const partial = s.perVendor.filter((v) => v.partial)
+  const total = [
+    s.optimalMissing > 0 ? `Optimal excludes ${count(s.optimalMissing, 'line')}` : '',
+    partial.length > 0 ? `${partial.map((v) => v.label).join(', ')} Total includes incomplete kits` : '',
+  ].filter(Boolean)
+  return { lines, total: total.join('; ') }
 }
 
 /** NEGO sheet 同构布局的 TSV（可直接粘贴进 Excel） */
 export function negoToTsv(summary: NegoSummary): string {
+  const notes = negoNotes(summary)
   const head = [
     'P/N',
     'Rev',
@@ -251,8 +380,9 @@ export function negoToTsv(summary: NegoSummary): string {
     'Min',
     ...summary.vendors.map((v) => `${v.label} Total`),
     'Optimal',
+    ...(notes ? ['Note'] : []),
   ]
-  const rows = summary.lines.map((l) => [
+  const rows = summary.lines.map((l, i) => [
     l.pn,
     l.rev,
     l.description,
@@ -261,6 +391,7 @@ export function negoToTsv(summary: NegoSummary): string {
     l.minUnit ?? '',
     ...summary.vendors.map((v) => l.totals[v.slot] ?? ''),
     l.optimalTotal ?? '',
+    ...(notes ? [notes.lines[i]] : []),
   ])
   const totalRow = [
     'Total', // 粘贴目标 NEGO sheet 为英文表，合计行不用中文
@@ -270,7 +401,8 @@ export function negoToTsv(summary: NegoSummary): string {
     ...summary.vendors.map(() => ''),
     '',
     ...summary.perVendor.map((v) => v.sum),
-    summary.optimalSum,
+    optimalSumOf(summary) ?? '',
+    ...(notes ? [notes.total] : []),
   ]
   return toExcelTsv([head, ...rows, totalRow])
 }

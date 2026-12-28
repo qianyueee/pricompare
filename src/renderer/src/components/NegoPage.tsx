@@ -4,11 +4,15 @@ import {
   buildNegoWorkbook,
   carryQtyFor,
   hiddenColsFor,
+  isPricedTier,
   masterRowsToClipboard,
   minQtyFor,
   missingText,
+  negoPriceRows,
   negoTierLines,
   negoToTsv,
+  optimalSumOf,
+  parsePastedGrid,
   resolveNegoInput,
   stepQtyTier,
 } from '@engine/index'
@@ -177,18 +181,14 @@ export default function NegoPage() {
 
   const onPaste = (e: React.ClipboardEvent<HTMLInputElement>, index: number, col: 'pn' | 'qty') => {
     const text = e.clipboardData.getData('text')
-    if (!text || !/[\n\t]/.test(text.trim())) return // 单个值走默认输入
+    const grid = parsePastedGrid(text)
+    if (grid.length === 1 && grid[0]!.length === 1) return // 单个值走默认输入
     e.preventDefault()
-    const grid = text
-      .replace(/\r/g, '')
-      .split('\n')
-      .filter((r) => r.trim() !== '')
-      .map((r) => r.split('\t'))
     pasteNego(index, col, grid)
   }
 
-  /** 每个零件在汇总表里取价的那一行（显示所有数量档时为各档的行，按比价页的顺序），「总表格式」复制和导出共用 */
-  const pricedRowIdxs = (): number[] => [...new Set(rows.flatMap(({ lines }) => lines.map((x) => x.rowIndex)))]
+  /** 每个零件在汇总表里取价的行（几家的价分在几次询价里时有几行；按比价页的顺序），「总表格式」复制和导出共用 */
+  const pricedRowIdxs = (): number[] => [...new Set(rows.flatMap(({ lines }) => lines.flatMap(negoPriceRows)))]
 
   const onCopy = async () => {
     setMenu(null)
@@ -229,7 +229,7 @@ export default function NegoPage() {
     }
   }
 
-  // 总表格式：每个零件导出它取价的那一行（汇总表里的整行，按比价页的顺序）；
+  // 总表格式：每个零件导出它取价的行（汇总表里的整行，按比价页的顺序）；
   // U 列 Quote (EA) 写成按 H 列 ÷6.7 × 清洗等级系数算美元报价的公式
   const onExportMasterFormat = () => {
     setMenu(null)
@@ -312,7 +312,7 @@ export default function NegoPage() {
               >
                 <div className="text-xs font-medium text-slate-700">总表格式</div>
                 <div className="mt-0.5 text-[11px] text-slate-400">
-                  这些零件在汇总表里取价的那一行，从 B 列批次起，带蓝白条，粘贴到汇总表 B 列列对得上
+                  这些零件在汇总表里取价的行，从 B 列批次起，带蓝白条，粘贴到汇总表 B 列列对得上
                 </div>
               </button>
             </div>
@@ -355,7 +355,7 @@ export default function NegoPage() {
               >
                 <div className="text-xs font-medium text-slate-700">总表格式</div>
                 <div className="mt-0.5 text-[11px] text-slate-400">
-                  这些零件在汇总表里取价的那一行，列和样式同「导出汇总表」
+                  这些零件在汇总表里取价的行，列和样式同「导出汇总表」
                 </div>
               </button>
             </div>
@@ -374,7 +374,7 @@ export default function NegoPage() {
       <div className="border-b border-slate-100 bg-white px-4 py-1.5 text-[11px] text-slate-400">
         {allQty ? (
           <>
-            正在显示所有数量档：每个零件把总表里的有效数量档各列一行（同一数量多次询价取最近一次），总价按该档数量算 ·
+            正在显示所有数量档：每个零件把总表里的有效数量档各列一行（同一数量多次询价时，各家取同 Rev 最近一次的报价），总价按该档数量算 ·
             编号格照常输入或整列粘贴 · 取消勾选回到按下单数量比价（填过的数量还在）
           </>
         ) : (
@@ -463,6 +463,7 @@ export default function NegoPage() {
                       const u = sl?.unit[v.slot] ?? null
                       const missing = sl?.missing?.[v.slot] ?? 0 // 套件合计缺了几项的那家：注明缺几项，不当最低价
                       const isMin = u !== null && missing === 0 && u === sl?.minUnit
+                      const older = sl?.older?.[v.slot] // 最近一次询价里这家没报，取的是更早那次的价
                       return (
                         <td
                           key={`u${v.slot}`}
@@ -471,9 +472,24 @@ export default function NegoPage() {
                             isMin ? 'bg-green-100 font-semibold text-green-700' : ''
                           } ${u === null ? 'text-slate-300' : ''}`}
                         >
-                          {sl ? fmt(u) : ''}
+                          {older ? (
+                            <span
+                              data-testid="nego-older"
+                              title={`取自更早一次询价：${older.batch || '批次空着'}（汇总表第 ${older.rowIndex + 2} 行）。最近一次询价里 ${v.label} 没有价`}
+                              className="cursor-help underline decoration-slate-400 decoration-dotted underline-offset-4"
+                            >
+                              {fmt(u)}
+                            </span>
+                          ) : sl ? (
+                            fmt(u)
+                          ) : (
+                            ''
+                          )}
                           {u !== null && missing > 0 && (
-                            <span data-testid="nego-missing" className="ml-1 text-[11px] font-normal text-slate-500">
+                            <span
+                              data-testid="nego-missing"
+                              className="ml-1 text-[11px] font-normal whitespace-nowrap text-slate-500"
+                            >
                               {missingText(missing)}
                             </span>
                           )}
@@ -592,13 +608,13 @@ export default function NegoPage() {
                                       data-used={used ? '1' : undefined}
                                       disabled={t.qty === null}
                                       onClick={() => t.qty !== null && pickQty(i, t.qty)}
-                                      title={`汇总表第 ${t.excelRow} 行${t.batch ? ` · ${t.batch}` : ''}${t.qty === null ? ' · 数量为空' : ''}`}
+                                      title={`汇总表第 ${t.excelRow} 行${t.batch ? ` · ${t.batch}` : ''}${t.qty === null ? ' · 数量为空' : ''}${isPricedTier(t) ? '' : ' · 还没有报价'}`}
                                       className={`min-w-8 rounded border px-1.5 py-0.5 text-xs font-medium ${
                                         used
                                           ? 'border-blue-600 bg-blue-600 text-white'
                                           : match
                                             ? 'border-blue-400 bg-blue-50 text-blue-700'
-                                            : 'border-slate-200 text-slate-600 hover:border-blue-300 hover:bg-blue-50'
+                                            : `border-slate-200 hover:border-blue-300 hover:bg-blue-50 ${isPricedTier(t) ? 'text-slate-600' : 'text-slate-300'}`
                                       } disabled:cursor-default disabled:text-slate-300 disabled:hover:border-slate-200 disabled:hover:bg-white`}
                                     >
                                       {t.qty ?? '?'}
@@ -666,17 +682,36 @@ export default function NegoPage() {
                     key={v.slot}
                     data-testid={`nego-sum-${v.slot}`}
                     className="border-t-2 border-slate-300 bg-slate-100 px-2 py-1.5 text-right"
-                    title={v.missing > 0 ? `${v.label} 有 ${v.missing} 行缺报价，合计仅含已报行` : undefined}
+                    title={
+                      [
+                        v.missing > 0 ? `${v.label} 有 ${v.missing} 行缺报价，合计仅含已报行` : '',
+                        v.partial ? `有 ${v.partial} 行套件只报了一部分零件，合计里只有报了的那部分` : '',
+                      ]
+                        .filter(Boolean)
+                        .join('；') || undefined
+                    }
                   >
                     {v.sum}
-                    {v.missing > 0 && <span className="ml-1 font-normal text-amber-600">（缺{v.missing}行）</span>}
+                    {(v.missing > 0 || v.partial) && (
+                      <span className="ml-1 font-normal whitespace-nowrap text-amber-600">
+                        （{[v.missing > 0 ? `缺${v.missing}行` : '', v.partial ? `${v.partial}行缺项` : ''].filter(Boolean).join('，')}）
+                      </span>
+                    )}
                   </td>
                 ))}
                 <td
                   data-testid="nego-sum-optimal"
                   className="border-t-2 border-slate-300 bg-green-100 px-2 py-1.5 text-right text-green-700"
+                  title={
+                    summary.optimalMissing > 0
+                      ? `有 ${summary.optimalMissing} 行没有最优总价（各家都没报，或套件各家都缺项），没加进来`
+                      : undefined
+                  }
                 >
-                  {summary.optimalSum}
+                  {fmt(optimalSumOf(summary))}
+                  {summary.optimalMissing > 0 && (
+                    <span className="ml-1 font-normal whitespace-nowrap text-amber-600">（{summary.optimalMissing}行没算）</span>
+                  )}
                 </td>
                 <td className="border-t-2 border-slate-300" />
               </tr>
@@ -687,6 +722,7 @@ export default function NegoPage() {
 
       <div className="border-t border-slate-100 bg-white px-4 py-1.5 text-[11px] text-slate-400">
         各家总价 = 该家单价 × 下单数量（显示所有数量档时 × 该档数量）；最优总价 = 每行取最低单价 · 绿色 = 本行最低（套件合计缺几项的那家不算）·
+        单价带虚线 = 最近一次询价里这家没报，取的是同 Rev 更早那次的价（悬停看哪一批）·
         「复制为表格」「导出表格」都可选比价表或总表格式（总表格式复制从 B 列批次起，粘贴到汇总表 B 列列对得上）·
         汇总表选行后 Ctrl+B 也会把行带进来
       </div>
