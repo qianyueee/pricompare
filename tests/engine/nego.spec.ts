@@ -8,8 +8,12 @@ import {
   carryQtyFor,
   dedupeNegoLinesByPn,
   minQtyFor,
+  negoNotes,
+  negoPriceRows,
   negoTierLines,
   negoToTsv,
+  optimalSumOf,
+  pnKey,
   pnTiers,
   resolveNegoInput,
   stepQtyTier,
@@ -158,9 +162,134 @@ describe('套件合计行：缺了几项的那家不当最低价', () => {
     const wb = new ExcelJS.Workbook()
     await wb.xlsx.load(await buildNegoWorkbook(buildNegoSummary([buildNegoLine(same, 2)])))
     const r = wb.getWorksheet('NEGO')!.getRow(2)
-    const filled = (i: number) => (r.getCell(i).fill as { pattern?: string } | undefined)?.pattern === 'solid'
+    const fill = (i: number) => (r.getCell(i).fill as { fgColor?: { argb?: string } } | undefined)?.fgColor?.argb
     expect([r.getCell(5).value, r.getCell(6).value]).toEqual([150, 150]) // ZTL、XH
-    expect([filled(5), filled(6)]).toEqual([true, false])
+    expect([fill(5), fill(6)]).toEqual(['FFC6EFCE', 'FFFFEB9C']) // 最低价绿、缺项黄
+  })
+
+  it('合计：缺项的套件记在 partial；各家都缺的行不算进最优总价，记在 optimalMissing', () => {
+    const s = buildNegoSummary([buildNegoLine(master, 2), buildNegoLine(master, 4)])
+    expect(s.perVendor).toEqual([
+      { slot: 8, label: 'ZTL', sum: 160, missing: 0, partial: 1 },
+      { slot: 9, label: 'HC', sum: 180, missing: 1 },
+      { slot: 12, label: 'XH', sum: 90, missing: 1, partial: 1 },
+    ])
+    expect([s.optimalSum, s.optimalMissing, optimalSumOf(s)]).toEqual([150, 1, 150])
+    // 一行都没有最优价：不写 0
+    expect(optimalSumOf(buildNegoSummary([buildNegoLine(master, 4)]))).toBeNull()
+    expect(optimalSumOf(buildNegoSummary([]))).toBe(0)
+  })
+
+  it('复制、导出的比价表最后多一列 Note 写明缺项；没有要说明的就没有这一列', async () => {
+    const s = buildNegoSummary([buildNegoLine(master, 0), buildNegoLine(master, 2), buildNegoLine(master, 4)])
+    const notes = [
+      '',
+      'Incomplete kit: XH missing 1 part',
+      'Incomplete kit: ZTL missing 1 part',
+      'Optimal excludes 1 line; ZTL, XH Total includes incomplete kits',
+    ]
+    const tsv = negoToTsv(s).split('\n').map((l) => l.split('\t'))
+    expect(tsv[0]!.slice(-2)).toEqual(['Optimal', 'Note'])
+    expect(tsv.slice(1).map((r) => r[r.length - 1])).toEqual(notes)
+    expect(new Set(tsv.map((r) => r.length)).size).toBe(1)
+
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(await buildNegoWorkbook(s))
+    const ws = wb.getWorksheet('NEGO')!
+    const noteCol = tsv[0]!.length
+    expect(ws.getRow(1).getCell(noteCol).value).toBe('Note')
+    expect([2, 3, 4, 5].map((r) => ws.getRow(r).getCell(noteCol).value ?? '')).toEqual(notes)
+    expect(ws.getRow(5).getCell(noteCol - 1).value).toBe(240) // Total 行的 Optimal 还在原来那列：90 + 150
+
+    expect(negoNotes(buildNegoSummary([buildNegoLine(master, 0)]))).toBeNull()
+  })
+})
+
+describe('同一零件同一数量多次询价：各家取同 Rev 最近一次的报价', () => {
+  // 8=ZTL 9=HC 10=SKW 12=XH
+  const at = (m: MasterData, pn: string, qty: number) => resolveNegoInput(m, pn, qty).line!
+
+  it('Consolidated 的行只有凯维价、后来的询价没问凯维：两行的价合起来比', () => {
+    const m = mkMaster([
+      row({ 1: '22566837', 3: 'C-1', 4: 'AA', 6: 1, 10: 250 }),
+      row({ 1: '20261202', 3: 'C-1', 4: 'AA', 6: 1, 8: 1100, 9: 848, 10: '无' }),
+    ])
+    const l = at(m, 'C-1', 1)
+    expect([l.rowIndex, l.unit[8], l.unit[9], l.unit[10]]).toEqual([1, 1100, 848, 250])
+    expect(l.older).toEqual({ 10: { rowIndex: 0, batch: '22566837' } })
+    expect(buildNegoSummary([l]).lines[0]!.minUnit).toBe(250)
+    expect(negoPriceRows(l)).toEqual([0, 1])
+    expect(negoTierLines(m, pnTiers(m, 'C-1'))[0]!.unit[10]).toBe(250)
+  })
+
+  it('刚建的空行不盖掉以前的价；这家报过几次取最近的', () => {
+    const m = mkMaster([
+      row({ 1: 'B1', 3: 'E-1', 4: 'AA', 6: 5, 8: 1400, 9: 1519 }),
+      row({ 1: 'B2', 3: 'E-1', 6: 5, 8: 1300 }), // Rev 没写：当作同 Rev
+      row({ 1: 'B3', 3: 'E-1', 4: 'AA', 6: 5, 9: '未报' }),
+    ])
+    const l = at(m, 'E-1', 5)
+    expect([l.rowIndex, l.unit[8], l.unit[9]]).toEqual([2, 1300, 1519])
+    expect(negoPriceRows(l)).toEqual([0, 1]) // 最近那行一个价都没有，总表格式不带它
+  })
+
+  it('换了 Rev：旧 Rev 的价不用；「AB（AA）」算 AB', () => {
+    const m = mkMaster([
+      row({ 3: 'R-1', 4: 'AA', 6: 2, 8: 9800 }),
+      row({ 3: 'R-1', 4: 'AB', 6: 2 }),
+      row({ 3: 'R-2', 4: 'AB（AA）', 6: 1, 8: 10 }),
+      row({ 3: 'R-2', 4: 'AB', 6: 1, 9: 20 }),
+    ])
+    expect(at(m, 'R-1', 2).unit[8]).toBeNull()
+    expect(negoPriceRows(at(m, 'R-1', 2))).toEqual([1])
+    expect([at(m, 'R-2', 1).unit[8], at(m, 'R-2', 1).unit[9]]).toEqual([10, 20])
+  })
+
+  it('这家后来明确说了不报：以前的价不再用', () => {
+    const m = mkMaster([
+      row({ 3: 'D-1', 4: 'AA', 6: 1, 9: 337.5, 10: 60, 12: 70 }),
+      row({ 3: 'D-1', 4: 'AA', 6: 1, 9: '没优势', 10: '无', 12: '800（100片）' }),
+    ])
+    const l = at(m, 'D-1', 1)
+    expect([l.unit[9], l.unit[10], l.unit[12]]).toEqual([null, 60, null])
+  })
+
+  it('套件合计行只用最近那一行，不和以前那套混', () => {
+    const m = mkMaster([
+      row({ 1: 'K1', 3: 'K-9', 6: 5, 8: 100, 13: 50, 30: 'KIT合计：P-1×1' }),
+      row({ 1: 'K2', 3: 'K-9', 6: 5, 8: 200, 30: 'KIT合计：P-1×1 + P-2×1' }),
+    ])
+    const l = at(m, 'K-9', 5)
+    expect([l.unit[8], l.unit[13]]).toEqual([200, null])
+    expect(l.older).toBeUndefined()
+  })
+
+  it('还没有报价的档：不当最小档，数量不在档上时也不取它；正好填这个数量仍显示没价', () => {
+    const m = mkMaster([
+      row({ 3: 'T-9', 6: 3 }),
+      row({ 3: 'T-9', 6: 4, 9: 40 }),
+      row({ 3: 'T-9', 6: 6 }),
+    ])
+    expect(tierQtys(m, 'T-9')).toEqual([3, 4, 6])
+    expect(minQtyFor(m, 'T-9')).toBe(4)
+    expect(resolveNegoInput(m, 'T-9', 8).usedTier?.qty).toBe(4)
+    expect(resolveNegoInput(m, 'T-9', 6).line!.unit[9]).toBeNull()
+  })
+})
+
+describe('零件号带版本后缀', () => {
+  it('查的时候忽略 _AA、 REV AA、_AA_KT；_NEW 这种名字照旧', () => {
+    expect(['0842828-002_AA', ' 0842828-002 rev ab', '0842828-002_AA_KT', '0842828-002'].map(pnKey)).toEqual(
+      Array(4).fill('0842828-002'),
+    )
+    expect(['0280820-000_NEW', 'guide_rod_ft'].map(pnKey)).toEqual(['0280820-000_NEW', 'GUIDE_ROD_FT'])
+  })
+
+  it('输入带后缀、总表里带后缀都查得到；Rev 空着时用后缀里的', () => {
+    const m = mkMaster([row({ 3: '1330723-000_AA', 6: 1, 9: 5 }), row({ 3: '0842828-002', 4: 'AA', 6: 10, 9: 7 })])
+    expect(resolveNegoInput(m, '1330723-000', 1).line).toMatchObject({ rev: 'AA', unit: { 9: 5 } })
+    expect(resolveNegoInput(m, '0842828-002_AA', 10).line!.unit[9]).toBe(7)
+    expect(dedupeNegoLinesByPn([{ pn: '0842828-002_AA', qty: 1 }, { pn: '0842828-002', qty: 2 }])).toHaveLength(1)
   })
 })
 

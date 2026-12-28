@@ -25,6 +25,9 @@ import {
   type SubsetExportOptions,
   type Vendor,
   dedupeNegoLinesByPn,
+  negoMergeText,
+  pasteNegoGrid,
+  pnKey,
 } from '@engine/index'
 import type { ServerRole } from '@shared/serverApi'
 import { api } from '../api'
@@ -78,13 +81,6 @@ function withTrailingEmptyNego<T extends { pn: string; qty: number | null }>(lin
   if (last && isEmptyNegoLine(last)) return lines
   return [...lines, emptyNegoLine() as unknown as T]
 }
-const negoKey = (pn: string) => pn.trim().toUpperCase()
-/** 单元格/粘贴文本 → 数量：数字直取，文本走金额清洗（'12'、'￥12' → 12），其余 null */
-function negoQtyFrom(v: string | number | null): number | null {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null
-  if (v === null) return null
-  return cleanAmountString(String(v))
-}
 
 interface SessionState {
   ready: boolean
@@ -111,6 +107,8 @@ interface SessionState {
   negoOpen: boolean
   /** NEGO 比价页行：自由输入的编号 + 下单数量（档位在渲染时按总表解析） */
   negoLines: { id: number; pn: string; qty: number | null }[]
+  /** 上一次只贴编号列时，贴的每一行现在在哪一行（行 id）：接着贴数量列按它对位 */
+  negoPnPaste: number[] | null
 
   init(): Promise<void>
   addFiles(files: File[]): Promise<void>
@@ -283,6 +281,7 @@ export const useSession = create<SessionState>((set, get) => ({
   masterVersion: 0,
   negoOpen: false,
   negoLines: [emptyNegoLine()],
+  negoPnPaste: null,
 
   async init() {
     if (api.server) {
@@ -679,14 +678,14 @@ export const useSession = create<SessionState>((set, get) => ({
       const master = s.master
       const kept = s.negoLines.filter((l) => !isEmptyNegoLine(l))
       // 同零件号只保留一行（先出现的为准，含已在页内的）：选了同一件的多个数量档也只带入一行
-      const seen = new Set(kept.map((l) => negoKey(l.pn)))
+      const seen = new Set(kept.map((l) => pnKey(l.pn)))
       if (master) {
         for (const i of [...new Set(rowIdxs)].sort((a, b) => a - b)) {
           const cells = master.rows[i]?.cells
           if (!cells) continue
           const pn = String(cells[3] ?? '').trim()
           if (!pn) continue
-          const key = negoKey(pn)
+          const key = pnKey(pn)
           if (seen.has(key)) continue
           seen.add(key)
           // 数量档先留空，由比价的人自己填（Zane 2026-10-31）：总表这一行的数量只是当时询价的一档
@@ -702,7 +701,7 @@ export const useSession = create<SessionState>((set, get) => ({
   },
 
   clearNego() {
-    set({ negoLines: [emptyNegoLine()] })
+    set({ negoLines: [emptyNegoLine()], negoPnPaste: null })
   },
 
   setNegoPn(index: number, pn: string) {
@@ -716,8 +715,8 @@ export const useSession = create<SessionState>((set, get) => ({
     const target = s.negoLines[index]
     if (!target || target.pn.trim() === '') return { index, merged: false }
     const deduped = dedupeNegoLinesByPn(s.negoLines)
-    const key = negoKey(target.pn)
-    const kept = deduped.findIndex((l) => negoKey(l.pn) === key)
+    const key = pnKey(target.pn)
+    const kept = deduped.findIndex((l) => pnKey(l.pn) === key)
     const merged = deduped.length !== s.negoLines.length
     if (merged) set({ negoLines: withTrailingEmptyNego(deduped) })
     return { index: kept < 0 ? index : kept, merged }
@@ -734,24 +733,10 @@ export const useSession = create<SessionState>((set, get) => ({
   },
 
   pasteNego(startIndex: number, col: 'pn' | 'qty', grid: string[][]) {
-    set((s) => {
-      const lines = [...s.negoLines]
-      for (let i = 0; i < grid.length; i++) {
-        const idx = startIndex + i
-        while (lines.length <= idx) lines.push(emptyNegoLine())
-        const cells = grid[i]!
-        const line = { ...lines[idx]! }
-        if (col === 'pn') {
-          if (cells[0] !== undefined) line.pn = cells[0].trim()
-          if (cells.length > 1) line.qty = negoQtyFrom(cells[1]!.trim())
-        } else if (cells[0] !== undefined) {
-          line.qty = negoQtyFrom(cells[0].trim())
-        }
-        lines[idx] = line
-      }
-      // 粘贴的一列里有重复零件号 → 只保留先出现的一行
-      return { negoLines: withTrailingEmptyNego(dedupeNegoLinesByPn(lines)) }
-    })
+    const s = get()
+    const r = pasteNegoGrid(s.negoLines, startIndex, col, grid, emptyNegoLine, s.negoPnPaste)
+    set({ negoLines: withTrailingEmptyNego(r.lines), negoPnPaste: r.pnRowIds })
+    if (r.merges.length > 0) set({ toast: { message: negoMergeText(r.merges) } })
   },
 }))
 

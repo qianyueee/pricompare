@@ -108,7 +108,11 @@ export { cleanMasterAmounts, cleanAmountString, AMOUNT_COLS, type CleanResult } 
 export { deleteMasterRows, clearMasterCells } from './master/edit'
 export {
   pnTiers,
+  isPricedTier,
   buildNegoLine,
+  negoPriceRows,
+  negoNotes,
+  optimalSumOf,
   buildNegoSummary,
   negoToTsv,
   resolveNegoInput,
@@ -125,6 +129,9 @@ export {
   type NegoSummary,
   type NegoSummaryLine,
 } from './master/nego'
+export { negoMergeText, pasteNegoGrid, type NegoInputLine, type NegoPasteMerge } from './master/negoPaste'
+export { parsePastedGrid } from './master/paste'
+export { pnKey } from './master/pnKey'
 export { KK_VENDOR_SLOT_HEADERS } from './export/kkLayout'
 export { patchMasterWorkbook, isMacroEnabledWorkbook, type PatchResult } from './master/patchExport'
 export {
