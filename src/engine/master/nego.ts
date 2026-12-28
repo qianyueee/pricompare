@@ -1,7 +1,9 @@
 import { KK_COL, KK_VENDOR_COLS } from '../export/kkLayout'
 import { cleanAmountString } from './clean'
 import { toExcelTsv } from './copy'
-import { isDataRow, type MasterCell, type MasterData } from './model'
+import { isKitTotalRow } from './kitSpec'
+import { kitBreakdown, type KitRowInfo } from './kitTotal'
+import { isDataRow, type MasterCell, type MasterData, type MasterRow } from './model'
 
 /**
  * NEGO 谈判比价（参照用户汇总表的 NEGO sheet）：
@@ -62,6 +64,21 @@ export interface NegoLine {
   qty: number | null
   /** 各供应商价格列（I..N、AG）的单价；TDB/文字/空 → null */
   unit: Record<number, number | null>
+  /** 套件合计行：只报了一部分零件的那几家各缺几项（slot → 几项）；别的行没有 */
+  missing?: Record<number, number>
+}
+
+/** 套件合计行的缺项明细：同一份总表只算一次（比价页每次输入都会重新取行） */
+const kitInfoCache = new WeakMap<readonly MasterRow[], Map<number, KitRowInfo>>()
+
+/** 这一行是套件合计行时，各家缺几项；没有缺项或不是合计行 → undefined */
+function kitMissingCounts(master: MasterData, rowIndex: number): Record<number, number> | undefined {
+  const row = master.rows[rowIndex]
+  if (!row || !isKitTotalRow(row)) return undefined
+  let infos = kitInfoCache.get(master.rows)
+  if (!infos) kitInfoCache.set(master.rows, (infos = kitBreakdown(master.rows)))
+  const cols = (infos.get(rowIndex)?.cols ?? []).filter((c) => VENDOR_SLOTS.includes(c.col) && c.missing.length > 0)
+  return cols.length > 0 ? Object.fromEntries(cols.map((c) => [c.col, c.missing.length])) : undefined
 }
 
 export function buildNegoLine(master: MasterData, rowIndex: number, qtyOverride?: number | null): NegoLine {
@@ -69,6 +86,7 @@ export function buildNegoLine(master: MasterData, rowIndex: number, qtyOverride?
   const cells = row?.cells ?? []
   const unit: Record<number, number | null> = {}
   for (const slot of VENDOR_SLOTS) unit[slot] = cellNum(cells[slot])
+  const missing = kitMissingCounts(master, rowIndex)
   return {
     rowIndex,
     pn: cellStr(cells[KK_COL.pn]),
@@ -76,6 +94,7 @@ export function buildNegoLine(master: MasterData, rowIndex: number, qtyOverride?
     description: cellStr(cells[KK_COL.description]),
     qty: qtyOverride !== undefined ? qtyOverride : cellNum(cells[KK_COL.qty]),
     unit,
+    ...(missing ? { missing } : {}),
   }
 }
 
@@ -176,6 +195,7 @@ export interface NegoVendor {
 }
 
 export interface NegoSummaryLine extends NegoLine {
+  /** 各家最低单价。套件缺了几项的那家不参与，不然缺得越多越「便宜」（Zane 2026-12-28，和汇总页一致）；各家都缺 → null */
   minUnit: number | null
   /** slot → 总价（单价×数量；缺单价或缺数量 → null） */
   totals: Record<number, number | null>
@@ -196,7 +216,7 @@ export function buildNegoSummary(lines: NegoLine[]): NegoSummary {
     label: SLOT_LABEL.get(slot)!,
   }))
   const summaryLines: NegoSummaryLine[] = lines.map((l) => {
-    const present = usedSlots.map((s) => l.unit[s]).filter((u): u is number => u !== null)
+    const present = usedSlots.filter((s) => !l.missing?.[s]).map((s) => l.unit[s]).filter((u): u is number => u !== null)
     const minUnit = present.length > 0 ? Math.min(...present) : null
     const totals: Record<number, number | null> = {}
     for (const slot of usedSlots) {

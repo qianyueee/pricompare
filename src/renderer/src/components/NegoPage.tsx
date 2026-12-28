@@ -6,6 +6,7 @@ import {
   hiddenColsFor,
   masterRowsToClipboard,
   minQtyFor,
+  missingText,
   negoTierLines,
   negoToTsv,
   resolveNegoInput,
@@ -460,7 +461,8 @@ export default function NegoPage() {
                   <>
                     {vendors.map((v) => {
                       const u = sl?.unit[v.slot] ?? null
-                      const isMin = u !== null && sl?.minUnit !== null && u === sl?.minUnit
+                      const missing = sl?.missing?.[v.slot] ?? 0 // 套件合计缺了几项的那家：注明缺几项，不当最低价
+                      const isMin = u !== null && missing === 0 && u === sl?.minUnit
                       return (
                         <td
                           key={`u${v.slot}`}
@@ -470,6 +472,11 @@ export default function NegoPage() {
                           } ${u === null ? 'text-slate-300' : ''}`}
                         >
                           {sl ? fmt(u) : ''}
+                          {u !== null && missing > 0 && (
+                            <span data-testid="nego-missing" className="ml-1 text-[11px] font-normal text-slate-500">
+                              {missingText(missing)}
+                            </span>
+                          )}
                         </td>
                       )
                     })}
@@ -679,7 +686,7 @@ export default function NegoPage() {
       </div>
 
       <div className="border-t border-slate-100 bg-white px-4 py-1.5 text-[11px] text-slate-400">
-        各家总价 = 该家单价 × 下单数量（显示所有数量档时 × 该档数量）；最优总价 = 每行取最低单价 · 绿色 = 本行最低 ·
+        各家总价 = 该家单价 × 下单数量（显示所有数量档时 × 该档数量）；最优总价 = 每行取最低单价 · 绿色 = 本行最低（套件合计缺几项的那家不算）·
         「复制为表格」「导出表格」都可选比价表或总表格式（总表格式复制从 B 列批次起，粘贴到汇总表 B 列列对得上）·
         汇总表选行后 Ctrl+B 也会把行带进来
       </div>

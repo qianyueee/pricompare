@@ -63,8 +63,8 @@ export async function buildNegoWorkbook(summary: NegoSummary): Promise<ArrayBuff
       const c = r.getCell(ci + 1)
       if (v !== null && v !== undefined) c.value = v
       c.border = border
-      const isMinUnit =
-        ci >= unitStart && ci < unitStart + vendors.length && v !== null && l.minUnit !== null && v === l.minUnit
+      const vendor = vendors[ci - unitStart]
+      const isMinUnit = vendor !== undefined && v !== null && v === l.minUnit && !l.missing?.[vendor.slot]
       if ((isMinUnit || ci === minIdx || ci === optimalIdx) && v !== null) {
         c.fill = greenFill
         c.font = { color: { argb: KK_STYLE.minFont }, bold: ci !== minIdx ? false : true }

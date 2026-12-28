@@ -126,6 +126,44 @@ describe('buildNegoSummary 汇总', () => {
   })
 })
 
+describe('套件合计行：缺了几项的那家不当最低价', () => {
+  const master = mkMaster([
+    row({ 1: 'K', 3: 'P-1', 6: 1, 8: 100, 9: 120, 12: 90 }),
+    row({ 1: 'K', 3: 'P-2', 6: 1, 8: 50, 9: 60 }),
+    row({ 1: 'K', 3: 'K-1', 6: 1, 8: 150, 9: 180, 12: 90, 30: 'KIT合计：P-1×1 + P-2×1' }),
+    row({ 1: 'K2', 3: 'P-3', 6: 1, 8: 10 }),
+    row({ 1: 'K2', 3: 'K-2', 6: 1, 8: 10, 30: 'KIT合计：P-3×1 + P-4×1' }),
+  ])
+
+  it('XH 只报了 1 项合计 90 最小，但最低价取报全的 ZTL 150；零件行照旧', () => {
+    const s = buildNegoSummary([buildNegoLine(master, 0), buildNegoLine(master, 2)])
+    expect(s.lines[0]!.minUnit).toBe(90)
+    expect(s.lines[0]!.missing).toBeUndefined()
+    expect(s.lines[1]).toMatchObject({ minUnit: 150, optimalTotal: 150, missing: { 12: 1 } })
+    expect(s.lines[1]!.totals[12]).toBe(90) // 已报的总价照样显示
+  })
+
+  it('各家都缺 → 没有最低价', () => {
+    const s = buildNegoSummary([buildNegoLine(master, 4)])
+    expect(s.lines[0]).toMatchObject({ minUnit: null, optimalTotal: null, missing: { 8: 1 } })
+    expect(s.optimalSum).toBe(0)
+  })
+
+  it('导出的比价表：缺项的那家即使和最低价同价也不标绿', async () => {
+    const same = mkMaster([
+      row({ 1: 'K', 3: 'P-1', 6: 1, 8: 100, 12: 150 }),
+      row({ 1: 'K', 3: 'P-2', 6: 1, 8: 50 }),
+      row({ 1: 'K', 3: 'K-1', 6: 1, 8: 150, 12: 150, 30: 'KIT合计：P-1×1 + P-2×1' }),
+    ])
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(await buildNegoWorkbook(buildNegoSummary([buildNegoLine(same, 2)])))
+    const r = wb.getWorksheet('NEGO')!.getRow(2)
+    const filled = (i: number) => (r.getCell(i).fill as { pattern?: string } | undefined)?.pattern === 'solid'
+    expect([r.getCell(5).value, r.getCell(6).value]).toEqual([150, 150]) // ZTL、XH
+    expect([filled(5), filled(6)]).toEqual([true, false])
+  })
+})
+
 describe('resolveNegoInput 自由输入解析（比价页编号+数量格）', () => {
   const master = mkMaster([
     row({ 1: 'B1', 3: 'L-1', 6: 1, 9: 100 }),
