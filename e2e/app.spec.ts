@@ -297,6 +297,21 @@ test('汇总载入 → 报价按规则并入 → 单元格编辑 → 原格式�
   await expect(page.getByTestId('toast')).toContainText('已合并为一行')
   await expect(page.getByTestId('nego-line')).toHaveCount(8)
 
+  // 编号列、数量列分两次贴：编号重复的合并并提示，数量按原来的位置对，中间的空格不让后面的错位
+  const pasteAt = (cell: string, text: string) =>
+    page.locator(`[data-ni="${cell}"]`).evaluate((el, t) => {
+      const dt = new DataTransfer()
+      dt.setData('text/plain', t)
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    }, text)
+  await page.getByTestId('nego-clear-btn').click()
+  await pasteAt('0:pn', `${FIXTURE_PNS[0]}\r\n${FIXTURE_PNS[1]}\r\n${FIXTURE_PNS[0]}\r\n${FIXTURE_PNS[2]}\r\n`)
+  await expect(page.getByTestId('toast')).toContainText('有 1 个零件号重复')
+  await expect(page.getByTestId('nego-line')).toHaveCount(4) // 3 行数据 + 1 空行
+  await pasteAt('0:qty', '3\r\n\r\n8\r\n4\r\n')
+  await expect(page.getByTestId('toast')).toContainText('用 3，没用 8')
+  for (const [i, qty] of ['3', '', '4'].entries()) await expect(page.getByTestId('nego-qty').nth(i)).toHaveValue(qty)
+
   await page.getByTestId('nego-back-btn').click()
   await expect(nego).toBeHidden()
 })
